@@ -1,0 +1,15 @@
+{
+  "name": "jarvis-2.0",
+  "version": "2.0.0",
+  "description": "Jarvis 2.0 — 100% free (zero-billing) futuristic 3D holographic AI HUD dashboard with voice control, live briefing sequence, and Gemini/Groq/Ollama support.",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "start": "node server/server.mjs",
+    "dev": "node server/server.mjs",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

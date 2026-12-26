@@ -1,0 +1,39 @@
+:root {
+  --bg-obsidian: #020a07;
+  --bg-deep: #04150f;
+  --panel-bg: rgba(3, 19, 13, 0.72);
+  --panel-bg-strong: rgba(2, 14, 10, 0.88);
+  --accent: #00ff88;
+  --accent-bright: #8cffc7;
+  --accent-dim: rgba(0, 255, 136, 0.16);
+  --accent-border: rgba(0, 255, 136, 0.28);
+  --accent-border-strong: rgba(0, 255, 136, 0.62);
+  --accent-glow: rgba(0, 255, 136, 0.34);
+  --accent-grid: rgba(0, 255, 136, 0.055);
+  --text-main: #d9fff0;
+  --text-muted: rgba(167, 243, 208, 0.62);
+  --text-soft: rgba(167, 243, 208, 0.42);
+  --danger: #f59e0b;
+  --danger-soft: rgba(245, 158, 11, 0.18);
+  --font-mono: 'SFMono-Regular', ui-monospace, 'Cascadia Code', 'JetBrains Mono', Menlo, Consolas, monospace;
+  --font-sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  --ease-hud: cubic-bezier(0.22, 1, 0.36, 1);
+  --theme-transition: 500ms var(--ease-hud);
+}
+
+[data-theme='alert'] {
+  --bg-obsidian: #0d0702;
+  --bg-deep: #1e1103;
+  --panel-bg: rgba(28, 14, 3, 0.76);
+  --panel-bg-strong: rgba(20, 10, 2, 0.9);
+  --accent: #f59e0b;
+  --accent-bright: #fde047;
+  --accent-dim: rgba(245, 158, 11, 0.18);
+  --accent-border: rgba(245, 158, 11, 0.34);
+  --accent-border-strong: rgba(253, 224, 71, 0.72);
+  --accent-glow: rgba(245, 158, 11, 0.38);
+  --accent-grid: rgba(245, 158, 11, 0.06);
+  --text-main: #fef3c7;
+  --text-muted: rgba(253, 224, 71, 0.66);
+  --text-soft: rgba(253, 224, 71, 0.45);
+}
