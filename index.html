@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Jarvis 2.0 — Zero-Billing 3D Holographic HUD</title>
+  <meta name="description" content="Futuristic zero-billing Jarvis 2.0 holographic AI HUD dashboard with 5 interactive 3D scenes, voice briefing, amber deploy alerts, and free Gemini/Groq/Ollama AI support." />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23020a07'/%3E%3Ccircle cx='16' cy='16' r='10' fill='none' stroke='%2300ff88' stroke-width='2.5'/%3E%3Ccircle cx='16' cy='16' r='4' fill='%238cffc7'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="./src/styles/tokens.css" />
+  <link rel="stylesheet" href="./src/styles/hud.css" />
+</head>
+<body>
+  <div id="app" data-mode="standby" data-theme="normal" data-scene="orb">
+    <!-- Full-bleed 3D Holographic Canvas -->
+    <div class="holo-stage" aria-hidden="true">
+      <canvas id="hologram-canvas"></canvas>
+    </div>
+
+    <!-- Clickable Standby Reactor Trigger -->
+    <button id="standby-orb-trigger" type="button" aria-label="Wake Jarvis and launch briefing" title="Click to wake Jarvis"></button>
+
+    <!-- Top Status Bar -->
+    <header id="top-bar">
+      <div class="top-left">
+        <span class="brand-mark"><span class="brand-dot"></span>JARVIS 2.0</span>
+        <span id="system-status-chip" class="status-chip">SYSTEM NOMINAL</span>
+      </div>
+      <div class="top-center">
+        <span class="top-meta">ZERO-BILLING BUILD</span>
+        <span class="top-meta">·</span>
+        <span id="live-clock" class="top-meta">--:--:--</span>
+      </div>
+      <div class="top-right">
+        <button id="voice-toggle" class="icon-btn is-active" type="button">Voice On</button>
+        <button id="sfx-toggle" class="icon-btn is-active" type="button">SFX On</button>
+        <button id="settings-btn" class="icon-btn" type="button">AI Settings</button>
+        <button id="mode-toggle-btn" class="icon-btn" type="button">Standby</button>
+      </div>
+    </header>
+
+    <!-- 3-Column Active HUD Layout -->
+    <main class="hud-grid">
+      <!-- Left Telemetry Column -->
+      <aside id="left-panels" class="hud-column" aria-label="System telemetry">
+        <section class="hud-panel panel-log">
+          <div class="panel-header">
+            <span>System Log</span>
+            <span class="panel-badge">LIVE FEED</span>
+          </div>
+          <div id="system-logs-list" class="log-list"></div>
+        </section>
+
+        <section class="hud-panel panel-services">
+          <div class="panel-header">
+            <span>Services</span>
+            <span id="services-badge" class="panel-badge">6/6 ONLINE</span>
+          </div>
+          <div id="services-list" class="services-list"></div>
+        </section>
+
+        <section class="hud-panel panel-compute">
+          <div class="panel-header">
+            <span>Compute</span>
+            <span id="compute-source" class="panel-badge">SIM · GPU 28%</span>
+          </div>
+          <div class="compute-grid">
+            <div class="compute-stat">
+              <span class="stat-label">CPU LOAD</span>
+              <span id="cpu-val" class="stat-value">34%</span>
+            </div>
+            <div class="compute-stat">
+              <span class="stat-label">MEMORY</span>
+              <span id="mem-val" class="stat-value">61%</span>
+            </div>
+          </div>
+          <svg id="compute-sparkline" class="sparkline-svg" viewBox="0 0 240 34" preserveAspectRatio="none"></svg>
+          <div class="compute-footer">
+            <span>NET 184 Mb/s</span>
+            <span id="compute-uptime">UP 4d 10h 55m</span>
+          </div>
+        </section>
+      </aside>
+
+      <!-- Center Holographic Overlay -->
+      <section class="hud-center" aria-live="polite">
+        <div class="center-standby-title">Jarvis 2.0 · Holographic Core</div>
+
+        <div class="center-readout">
+          <div id="metric-value">ONLINE</div>
+          <div id="metric-sublabel">ALL SUBSYSTEMS READY</div>
+        </div>
+
+        <p id="subtitle-text">Hey Jarvis, give me an update.</p>
+        <div class="standby-hint">Click core or press Play Briefing</div>
+
+        <div id="action-bar">
+          <button id="rollback-btn" class="btn-rollback" type="button">Roll Back Deploy</button>
+          <button id="dismiss-alert-btn" class="btn-dismiss" type="button">Ignore</button>
+        </div>
+
+        <div id="scene-pills" role="tablist" aria-label="Hologram scenes">
+          <button class="scene-pill is-active" type="button" data-scene="orb">Orb</button>
+          <button class="scene-pill" type="button" data-scene="revenue">Revenue</button>
+          <button class="scene-pill" type="button" data-scene="globe">Globe</button>
+          <button class="scene-pill" type="button" data-scene="servers">Servers</button>
+          <button class="scene-pill" type="button" data-scene="alert">Alert</button>
+        </div>
+      </section>
+
+      <!-- Right Business Telemetry Column -->
+      <aside id="right-panels" class="hud-column" aria-label="Business metrics and schedule">
+        <section class="hud-panel panel-revenue">
+          <div class="panel-header">
+            <span>Revenue Today</span>
+            <span class="panel-badge">INR LIVE</span>
+          </div>
+          <div class="kpi-row">
+            <span id="revenue-hero" class="kpi-hero">₹4,82,310</span>
+            <span id="revenue-delta" class="kpi-delta">+12%</span>
+          </div>
+          <svg id="revenue-sparkline" class="sparkline-svg" viewBox="0 0 240 34" preserveAspectRatio="none"></svg>
+          <div class="kpi-meta-grid">
+            <div>
+              <div class="stat-label">MRR</div>
+              <div id="revenue-mrr" class="kpi-mini-val">₹18.4L</div>
+            </div>
+            <div>
+              <div class="stat-label">ORDERS</div>
+              <div id="revenue-orders" class="kpi-mini-val">1,142</div>
+            </div>
+            <div>
+              <div class="stat-label">AVG</div>
+              <div id="revenue-ticket" class="kpi-mini-val">₹422</div>
+            </div>
+          </div>
+        </section>
+
+        <section class="hud-panel panel-visitors">
+          <div class="panel-header">
+            <span>Visitors Now</span>
+            <span id="visitors-badge" class="panel-badge">1,284 LIVE</span>
+          </div>
+          <div class="world-map-wrap">
+            <svg class="world-map-svg" viewBox="0 0 320 120" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
+              <!-- Stylized holographic continents -->
+              <g fill="var(--accent)" fill-opacity="0.22" stroke="var(--accent)" stroke-opacity="0.45" stroke-width="0.6">
+                <path d="M22,22 L76,18 L92,38 L78,56 L58,64 L44,54 L28,42 Z" />
+                <path d="M72,66 L96,70 L102,94 L88,110 L76,100 L68,82 Z" />
+                <path d="M142,20 L176,18 L184,36 L168,46 L146,44 Z" />
+                <path d="M144,48 L178,50 L186,78 L168,100 L152,92 L142,68 Z" />
+                <path d="M180,22 L272,20 L282,48 L254,66 L222,68 L194,54 L182,40 Z" />
+                <path d="M214,48 L228,48 L224,72 L212,68 Z" />
+                <path d="M250,78 L286,78 L292,98 L262,102 Z" />
+              </g>
+              <!-- Traffic links to Mumbai -->
+              <g fill="none" stroke="var(--accent-bright)" stroke-opacity="0.45" stroke-width="0.8" stroke-dasharray="3 3">
+                <path d="M74,40 Q142,10 218,58" />
+                <path d="M154,32 Q188,24 218,58" />
+                <path d="M174,50 Q196,46 218,58" />
+                <path d="M262,48 Q242,46 218,58" />
+              </g>
+              <!-- Hotspot beacons -->
+              <circle cx="74" cy="40" r="2.2" fill="var(--accent-bright)" />
+              <circle cx="154" cy="32" r="2.2" fill="var(--accent-bright)" />
+              <circle cx="174" cy="50" r="2.0" fill="var(--accent-bright)" />
+              <circle cx="262" cy="48" r="2.2" fill="var(--accent-bright)" />
+              <circle cx="218" cy="58" r="8" fill="none" stroke="var(--accent-bright)" stroke-opacity="0.7" stroke-width="1">
+                <animate attributeName="r" values="4;13;4" dur="2.2s" repeatCount="indefinite" />
+                <animate attributeName="stroke-opacity" values="0.9;0.1;0.9" dur="2.2s" repeatCount="indefinite" />
+              </circle>
+              <circle cx="218" cy="58" r="3.4" fill="var(--accent-bright)" />
+              <text x="226" y="61" fill="var(--accent-bright)" font-family="monospace" font-size="7.5" font-weight="700">MUM</text>
+            </svg>
+          </div>
+          <div id="visitors-regions" class="region-bars"></div>
+        </section>
+
+        <section class="hud-panel panel-schedule">
+          <div class="panel-header">
+            <span>Today</span>
+            <span class="panel-badge">SCHEDULE</span>
+          </div>
+          <div id="schedule-list" class="schedule-list"></div>
+        </section>
+      </aside>
+    </main>
+
+    <!-- Bottom Command Prompt Bar -->
+    <footer class="bottom-dock">
+      <form id="command-form" autocomplete="off">
+        <span id="provider-pill" class="provider-pill">Built-in $0</span>
+        <input
+          id="command-input"
+          type="text"
+          placeholder="Ask about revenue, visitors, servers…"
+          aria-label="Ask Jarvis"
+        />
+        <button id="play-briefing-btn" class="btn-briefing" type="button">▶ Play Briefing</button>
+        <button id="mic-btn" class="dock-btn" type="button">Mic</button>
+        <button class="dock-btn" type="submit">Send</button>
+      </form>
+    </footer>
+
+    <!-- Free AI Provider Settings Modal -->
+    <div id="settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+      <div class="modal-card">
+        <div class="modal-header">
+          <span id="settings-title">Free AI Provider Settings</span>
+          <button id="settings-close-btn" class="icon-btn" type="button">Close</button>
+        </div>
+
+        <form id="settings-form">
+          <div class="form-field">
+            <label for="settings-provider">AI Engine (100% Zero-Billing Options)</label>
+            <select id="settings-provider">
+              <option value="builtin">Built-in Instant Engine (Offline, $0)</option>
+              <option value="gemini">Google Gemini Free Tier (API Key)</option>
+              <option value="groq">Groq Free Tier (API Key)</option>
+              <option value="ollama">Ollama Local (100% Offline, Unlimited)</option>
+            </select>
+          </div>
+
+          <div id="field-gemini" class="form-field">
+            <label for="settings-gemini-key">Gemini API Key (optional if set in .env)</label>
+            <input id="settings-gemini-key" type="password" placeholder="AIza..." />
+          </div>
+
+          <div id="field-groq" class="form-field">
+            <label for="settings-groq-key">Groq API Key (optional if set in .env)</label>
+            <input id="settings-groq-key" type="password" placeholder="gsk_..." />
+          </div>
+
+          <div id="field-ollama-url" class="form-field">
+            <label for="settings-ollama-url">Ollama Local URL</label>
+            <input id="settings-ollama-url" type="text" placeholder="http://localhost:11434" />
+          </div>
+
+          <div id="field-ollama-model" class="form-field">
+            <label for="settings-ollama-model">Ollama Model Name</label>
+            <input id="settings-ollama-model" type="text" placeholder="qwen2.5:7b" />
+          </div>
+
+          <p class="modal-note">
+            Settings are saved only in your browser's localStorage. When running via <code>npm start</code>, keys placed in <code>.env</code> stay safely on your local Node server.
+          </p>
+
+          <div class="modal-actions">
+            <button id="settings-cancel-btn" class="icon-btn" type="button">Cancel</button>
+            <button class="btn-briefing" type="submit">Save Engine</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>
