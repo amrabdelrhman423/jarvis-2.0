@@ -66,12 +66,12 @@
             <span>Active Project</span>
             <button id="agent-pick-folder-btn" class="mini-btn" type="button">Browse…</button>
           </div>
-          <div id="agent-cwd-display" class="agent-cwd-display" title="Active project folder">D:\jarvis-2.0</div>
+          <div id="agent-cwd-display" class="agent-cwd-display" title="Active project folder">Loading…</div>
           <div class="agent-quick-row">
             <button id="agent-open-vscode-btn" class="mini-btn" type="button">Open VS Code</button>
             <button id="agent-git-status-btn" class="mini-btn" type="button">Git Status</button>
           </div>
-          <div id="agent-roots-summary" class="agent-roots-summary">Allowed: D:\</div>
+          <div id="agent-roots-summary" class="agent-roots-summary">Allowed: …</div>
         </div>
 
         <div class="hud-panel agent-card agent-env-card">
@@ -103,6 +103,7 @@
           <div id="agent-key-pills" class="agent-key-pills">
             <span id="pill-gemini-key" class="key-pill">Checking keys…</span>
             <span id="pill-stt-ready" class="key-pill">Voice STT</span>
+            <button id="pill-clap-wake" type="button" class="key-pill" title="Toggle double-clap wake">Clap Wake</button>
           </div>
         </div>
       </aside>
@@ -363,7 +364,7 @@
             </div>
             <div class="form-field">
               <label for="settings-agent-roots">Allowed Project Folders (one per line)</label>
-              <textarea id="settings-agent-roots" rows="3" placeholder="D:\"></textarea>
+              <textarea id="settings-agent-roots" rows="3" placeholder="~/Projects"></textarea>
             </div>
             <div class="agent-settings-row">
               <div class="form-field">
@@ -373,6 +374,28 @@
               <label class="checkbox-field" for="settings-agent-speak">
                 <input id="settings-agent-speak" type="checkbox" checked />
                 <span>Speak short replies</span>
+              </label>
+            </div>
+            <div class="agent-settings-toggles">
+              <label class="checkbox-field" for="settings-clap-wake">
+                <input id="settings-clap-wake" type="checkbox" checked />
+                <span>Double-Clap to Wake (works in tray)</span>
+              </label>
+              <label class="checkbox-field" for="settings-clap-autocall">
+                <input id="settings-clap-autocall" type="checkbox" checked />
+                <span>Auto-start Voice Call on Double-Clap</span>
+              </label>
+              <div class="form-field">
+                <label for="settings-clap-sensitivity">Clap Sensitivity</label>
+                <select id="settings-clap-sensitivity">
+                  <option value="low">Low (loud claps only)</option>
+                  <option value="medium">Medium (Default)</option>
+                  <option value="high">High (sensitive)</option>
+                </select>
+              </div>
+              <label class="checkbox-field" for="settings-open-login">
+                <input id="settings-open-login" type="checkbox" />
+                <span id="settings-open-login-label">Start Jarvis at login (minimized to tray)</span>
               </label>
             </div>
           </div>

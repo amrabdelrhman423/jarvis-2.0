@@ -210,11 +210,13 @@ export function createAgentConsole({
       const chips = QUICK_PROMPTS.map(
         (q, idx) => `<button type="button" class="quick-chip" data-quick-idx="${idx}">${escapeHtml(q.label)}</button>`,
       ).join('');
+      const pttHotkey =
+        (typeof window !== 'undefined' && window.jarvisDesktop?.pttHotkey) || 'Ctrl+Alt+Space';
       feedEl.innerHTML = `<div class="agent-welcome">
         <div class="agent-welcome-badge">JARVIS · NEURAL ASSISTANT</div>
         <h2 class="agent-welcome-title">How can I help with your code today?</h2>
         <p class="agent-welcome-sub">
-          Type an instruction below or press <kbd>Ctrl+Alt+Space</kbd> to talk. Read-only checks run automatically; commands that change files or run builds ask for your approval first.
+          Type an instruction below or press <kbd>${escapeHtml(pttHotkey)}</kbd> to talk. Read-only checks run automatically; commands that change files or run builds ask for your approval first.
         </p>
         <div class="quick-chips">${chips}</div>
       </div>`;

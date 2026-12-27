@@ -1,15 +1,20 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { getDefaultRoot } from './agent/workspace.mjs';
 
 const SECRET_KEYS = ['geminiKey', 'groqKey'];
 const PLAIN_KEYS = ['provider', 'ollamaUrl', 'ollamaModel'];
 
 export const DEFAULT_AGENT_SETTINGS = {
-  roots: ['D:\\'],
+  roots: [getDefaultRoot()],
   activeCwd: '',
   model: 'gemini-3.5-flash-lite',
   commandTimeoutSec: 60,
   speakReplies: true,
+  clapWake: true,
+  clapSensitivity: 'medium',
+  clapAutoCall: true,
+  openAtLogin: false,
 };
 
 function normalizeAgentSettings(raw) {
@@ -28,6 +33,12 @@ function normalizeAgentSettings(raw) {
     ? Math.max(5, Math.min(600, Math.round(timeoutNum)))
     : DEFAULT_AGENT_SETTINGS.commandTimeoutSec;
   const speakReplies = typeof raw.speakReplies === 'boolean' ? raw.speakReplies : DEFAULT_AGENT_SETTINGS.speakReplies;
+  const clapWake = typeof raw.clapWake === 'boolean' ? raw.clapWake : DEFAULT_AGENT_SETTINGS.clapWake;
+  const clapSensitivity = ['low', 'medium', 'high'].includes(String(raw.clapSensitivity || '').toLowerCase())
+    ? String(raw.clapSensitivity).toLowerCase()
+    : DEFAULT_AGENT_SETTINGS.clapSensitivity;
+  const clapAutoCall = typeof raw.clapAutoCall === 'boolean' ? raw.clapAutoCall : DEFAULT_AGENT_SETTINGS.clapAutoCall;
+  const openAtLogin = typeof raw.openAtLogin === 'boolean' ? raw.openAtLogin : DEFAULT_AGENT_SETTINGS.openAtLogin;
 
   return {
     roots: roots.length ? roots : [...DEFAULT_AGENT_SETTINGS.roots],
@@ -35,6 +46,10 @@ function normalizeAgentSettings(raw) {
     model,
     commandTimeoutSec,
     speakReplies,
+    clapWake,
+    clapSensitivity,
+    clapAutoCall,
+    openAtLogin,
   };
 }
 

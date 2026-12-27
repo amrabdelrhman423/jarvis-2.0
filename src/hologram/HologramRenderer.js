@@ -857,6 +857,11 @@ export function createHologramRenderer(canvas, store) {
 
   function frame(ts) {
     if (!running) return;
+    if (typeof document !== 'undefined' && document.hidden) {
+      lastTs = 0;
+      rafId = requestAnimationFrame(frame);
+      return;
+    }
     if (!lastTs) lastTs = ts;
     const dt = Math.min(0.05, Math.max(0.001, (ts - lastTs) / 1000));
     lastTs = ts;

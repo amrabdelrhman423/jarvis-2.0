@@ -1,5 +1,6 @@
 import http from 'node:http';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DEFAULT_GEMINI_MODELS, parseJarvisResponse } from '../src/services/aiBrain.js';
@@ -12,7 +13,7 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 
 let runtimeOptions = {
   taskFilePath: path.join(ROOT_DIR, '.jarvis-tasks.json'),
-  getWorkspaceRoots: () => ['D:\\'],
+  getWorkspaceRoots: () => [process.platform === 'win32' ? 'D:\\' : os.homedir()],
 };
 
 export function setRuntimeOptions(opts = {}) {

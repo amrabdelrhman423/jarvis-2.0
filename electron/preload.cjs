@@ -1,13 +1,20 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
+const isMac = process.platform === 'darwin';
+
 contextBridge.exposeInMainWorld('jarvisDesktop', {
   isDesktop: true,
-  hotkey: 'Ctrl+Alt+J',
-  pttHotkey: 'Ctrl+Alt+Space',
+  platform: process.platform,
+  isMac,
+  hotkey: isMac ? 'Cmd+Opt+J' : 'Ctrl+Alt+J',
+  pttHotkey: isMac ? 'Cmd+Opt+Space' : 'Ctrl+Alt+Space',
   minimize: () => ipcRenderer.send('win:minimize'),
   toggleMaximize: () => ipcRenderer.send('win:toggle-maximize'),
   close: () => ipcRenderer.send('win:close'),
   isMaximized: () => ipcRenderer.invoke('win:is-maximized'),
+  wakeWindow: () => ipcRenderer.invoke('app:wake'),
+  getAutoStart: () => ipcRenderer.invoke('app:get-autostart'),
+  setAutoStart: (enabled) => ipcRenderer.invoke('app:set-autostart', enabled),
   onMaximizedChange: (cb) => {
     if (typeof cb !== 'function') return () => {};
     const handler = (_event, value) => cb(Boolean(value));

@@ -1,6 +1,8 @@
+import path from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createAgentService } from '../electron/agent/agentService.mjs';
+import { getDefaultRoot } from '../electron/agent/workspace.mjs';
 import { renderMarkdownSafe } from '../src/components/AgentConsole.js';
 
 test('renderMarkdownSafe escapes HTML and formats code blocks, headings, lists, and inline code', () => {
@@ -26,6 +28,9 @@ test('agentService maps ADK events, pauses for approval, and resumes with confir
   const receivedEvents = [];
   const runnerInputs = [];
 
+  const testRoot = getDefaultRoot();
+  const testRepo = path.join(testRoot, 'jarvis-2.0');
+
   const fakeRunner = {
     async *runAsync({ newMessage }) {
       runnerInputs.push(newMessage);
@@ -34,7 +39,7 @@ test('agentService maps ADK events, pauses for approval, and resumes with confir
         yield {
           author: 'jarvis_dev',
           content: {
-            parts: [{ functionCall: { id: 'c1', name: 'git_status', args: { repoPath: 'D:\\jarvis-2.0' } } }],
+            parts: [{ functionCall: { id: 'c1', name: 'git_status', args: { repoPath: testRepo } } }],
           },
         };
         yield {
@@ -55,7 +60,7 @@ test('agentService maps ADK events, pauses for approval, and resumes with confir
                     originalFunctionCall: {
                       id: 'c2',
                       name: 'run_terminal_command',
-                      args: { command: 'npm test', cwd: 'D:\\jarvis-2.0' },
+                      args: { command: 'npm test', cwd: testRepo },
                     },
                   },
                 },
@@ -81,7 +86,7 @@ test('agentService maps ADK events, pauses for approval, and resumes with confir
   };
 
   const service = createAgentService({
-    roots: ['D:\\'],
+    roots: [testRoot],
     onEvent: (ev) => receivedEvents.push(ev),
     runnerFactory: async () => ({ runner: fakeRunner, sessionId: 's1' }),
   });
@@ -91,7 +96,7 @@ test('agentService maps ADK events, pauses for approval, and resumes with confir
   assert.ok(approvalReq, 'Expected approval_request event');
   assert.equal(approvalReq.id, 'adk-confirm-1');
   assert.equal(approvalReq.tool, 'run_terminal_command');
-  assert.match(approvalReq.preview, /cmd \/c npm test/);
+  assert.match(approvalReq.preview, process.platform === 'win32' ? /cmd \/c npm test/ : /npm test/);
 
   await service.respondApproval('adk-confirm-1', true);
   assert.equal(runnerInputs.length, 2);
@@ -109,6 +114,7 @@ test('agentService auto-denies pending approval on timeout and supports cancel',
   const receivedEvents = [];
   const runnerInputs = [];
 
+  const testRoot = getDefaultRoot();
   const fakeRunner = {
     async *runAsync({ newMessage }) {
       runnerInputs.push(newMessage);
@@ -122,7 +128,7 @@ test('agentService auto-denies pending approval on timeout and supports cancel',
                   id: 'adk-timeout-1',
                   name: 'adk_request_confirmation',
                   args: {
-                    originalFunctionCall: { id: 'c9', name: 'write_file', args: { path: 'D:\\a.txt', content: 'hi' } },
+                    originalFunctionCall: { id: 'c9', name: 'write_file', args: { path: path.join(testRoot, 'a.txt'), content: 'hi' } },
                   },
                 },
               },
@@ -139,7 +145,7 @@ test('agentService auto-denies pending approval on timeout and supports cancel',
   };
 
   const service = createAgentService({
-    roots: ['D:\\'],
+    roots: [testRoot],
     approvalTimeoutMs: 60,
     onEvent: (ev) => receivedEvents.push(ev),
     runnerFactory: async () => ({ runner: fakeRunner, sessionId: 's2' }),

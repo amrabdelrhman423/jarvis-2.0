@@ -33,27 +33,34 @@ npm start
 
 Open `http://localhost:4173` in Chrome or Edge (recommended for free Web Speech voice input/output).
 
-## Desktop App (Windows / Electron)
+## Desktop App (Windows & macOS)
 
-Run Jarvis 2.0 as a native frameless Windows desktop app with a system tray icon, global summon hotkey, loopback-only local server (`127.0.0.1`), and OS-encrypted API key storage (`safeStorage`):
+Run Jarvis 2.0 as a native frameless desktop app with a system tray / menu bar icon, global summon hotkey, loopback-only local server (`127.0.0.1`), offline double-clap wake, and OS-encrypted API key storage (`safeStorage`):
 
 ```bash
 npm install
 npm run desktop
 ```
 
-Build Windows installer (`.exe` NSIS + portable) into `dist/`:
+Build installers into `dist/`:
 
-```bash
-npm run build:win
-```
+- **Windows** (`.exe` NSIS + portable):
+  ```bash
+  npm run build:win
+  ```
+  *(Or `npm run build:win:dir` to create an unpacked `dist/win-unpacked/Jarvis 2.0.exe` folder.)*
+- **macOS** (Apple Silicon `arm64` & Intel `x64` `.dmg` + `.zip`):
+  ```bash
+  npm run build:mac
+  ```
+  *macOS builds must run on macOS. You can also download ready-built `.dmg` and `.zip` artifacts from **GitHub Actions → Build macOS DMG** (`.github/workflows/build-mac.yml`) after pushing to `main` or triggering it manually.*
+  *Note: Because CI builds are unsigned, on first launch macOS Gatekeeper may ask for confirmation — **Right-click `Jarvis 2.0.app` → Open** (or approve in **System Settings → Privacy & Security**), and allow Microphone access when prompted.*
 
-*(Or `npm run build:win:dir` to create an unpacked `dist/win-unpacked/Jarvis 2.0.exe` folder.)*
-
-- **Global Hotkey:** Press `Ctrl+Alt+J` anywhere to show/focus or hide Jarvis.
-- **Push-to-Talk Voice Hotkey:** Press `Ctrl+Alt+Space` to wake Jarvis and start/stop recording your instruction.
-- **System Tray:** Clicking `×` minimizes Jarvis to the system tray; right-click the tray icon to **Quit Jarvis**.
+- **Global Hotkey:** Press `Ctrl+Alt+J` (Windows) / `Cmd+Opt+J` (macOS) anywhere to show/focus or hide Jarvis.
+- **Push-to-Talk Voice Hotkey:** Press `Ctrl+Alt+Space` (Windows) / `Cmd+Opt+Space` (macOS) to wake Jarvis and start/stop recording your instruction.
+- **System Tray / Menu Bar:** Clicking `×` minimizes Jarvis to the tray / menu bar; right-click the icon to **Quit Jarvis**. Clicking the macOS Dock icon restores the window.
 - **Desktop Voice Input:** Electron uses `MediaRecorder` + `/api/transcribe` (Groq Whisper `whisper-large-v3-turbo`, with automatic fallback to Gemini inline audio transcription if only `GEMINI_API_KEY` is configured). Click **Mic** once to record and again to transcribe (auto-stops after 12s).
+- **Allowed Project Folders:** Defaults to `D:\` on Windows and your home folder (`~`) on macOS/Linux (configurable in **Settings**).
 
 ## Developer Agent (Google ADK)
 

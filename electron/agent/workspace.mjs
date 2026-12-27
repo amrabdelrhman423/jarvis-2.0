@@ -1,5 +1,12 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+
+export function getDefaultRoot(platform = process.platform) {
+  return platform === 'win32' ? 'D:\\' : os.homedir();
+}
+
+export const DEFAULT_ROOT = getDefaultRoot();
 
 const SECRET_FILE_PATTERNS = [
   /^\.env(\..+)?$/i,
@@ -57,7 +64,8 @@ function isInsideRoot(targetPath, rootPath) {
 }
 
 export function normalizeRoots(roots) {
-  const input = Array.isArray(roots) && roots.length ? roots : ['D:\\'];
+  const defaultRoot = getDefaultRoot();
+  const input = Array.isArray(roots) && roots.length ? roots : [defaultRoot];
   const normalized = [];
   const seen = new Set();
 
@@ -77,10 +85,10 @@ export function normalizeRoots(roots) {
     }
   }
 
-  return normalized.length ? normalized : [path.resolve('D:\\')];
+  return normalized.length ? normalized : [path.resolve(defaultRoot)];
 }
 
-export function createWorkspaceGuard({ roots = ['D:\\'] } = {}) {
+export function createWorkspaceGuard({ roots = [getDefaultRoot()] } = {}) {
   const safeRoots = normalizeRoots(roots);
 
   function resolveInside(inputPath, { forWrite = false, allowSecret = false } = {}) {

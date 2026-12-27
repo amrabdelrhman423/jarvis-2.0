@@ -4,6 +4,12 @@ export const DEFAULT_TIMEOUT_SEC = 60;
 export const MAX_TIMEOUT_SEC = 600;
 export const MAX_OUTPUT_BYTES = 20 * 1024;
 
+export function getDefaultShell(platform = process.platform) {
+  if (platform === 'win32') return 'powershell';
+  if (platform === 'darwin') return 'zsh';
+  return 'bash';
+}
+
 export function rewriteNpmForPowerShell(command) {
   const trimmed = String(command || '').trim();
   if (/^(npm|npx)(\s|$)/i.test(trimmed)) {
@@ -43,9 +49,13 @@ function killProcessTree(child) {
     }
   } else {
     try {
-      child.kill('SIGKILL');
+      process.kill(-child.pid, 'SIGKILL');
     } catch {
-      // ignore
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // ignore
+      }
     }
   }
 }
@@ -53,20 +63,22 @@ function killProcessTree(child) {
 export function runCommand({
   command,
   cwd,
-  shell = 'powershell',
+  shell = getDefaultShell(),
   timeoutSec = DEFAULT_TIMEOUT_SEC,
   maxOutputBytes = MAX_OUTPUT_BYTES,
   signal,
 } = {}) {
   const rawCommand = String(command || '').trim();
-  const normalizedShell = ['powershell', 'cmd', 'wsl'].includes(String(shell || '').toLowerCase())
-    ? String(shell).toLowerCase()
-    : 'powershell';
+  const requestedShell = String(shell || '').toLowerCase();
+  const validShells = ['powershell', 'cmd', 'wsl', 'zsh', 'bash', 'sh'];
+  const normalizedShell = validShells.includes(requestedShell) ? requestedShell : getDefaultShell();
   const clampedTimeoutMs =
     Math.max(1, Math.min(MAX_TIMEOUT_SEC, Number(timeoutSec) || DEFAULT_TIMEOUT_SEC)) * 1000;
 
   const effectiveCommand =
-    normalizedShell === 'powershell' ? rewriteNpmForPowerShell(rawCommand) : rawCommand;
+    normalizedShell === 'powershell' && process.platform === 'win32'
+      ? rewriteNpmForPowerShell(rawCommand)
+      : rawCommand;
 
   let bin;
   let args;
@@ -78,6 +90,15 @@ export function runCommand({
   } else if (normalizedShell === 'wsl') {
     bin = 'wsl.exe';
     args = ['-e', 'bash', '-lc', effectiveCommand];
+  } else if (normalizedShell === 'zsh') {
+    bin = 'zsh';
+    args = ['-lc', effectiveCommand];
+  } else if (normalizedShell === 'bash') {
+    bin = 'bash';
+    args = ['-lc', effectiveCommand];
+  } else if (normalizedShell === 'sh') {
+    bin = 'sh';
+    args = ['-c', effectiveCommand];
   } else {
     bin = 'powershell.exe';
     args = ['-NoProfile', '-NonInteractive', '-Command', effectiveCommand];
@@ -97,6 +118,7 @@ export function runCommand({
 
     const child = spawn(bin, args, {
       cwd: cwd || process.cwd(),
+      detached: process.platform !== 'win32',
       windowsHide: true,
       windowsVerbatimArguments,
       env: { ...process.env },

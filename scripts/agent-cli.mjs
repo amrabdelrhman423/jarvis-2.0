@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadDotEnv } from '../server/server.mjs';
 import { createAgentService } from '../electron/agent/agentService.mjs';
+import { getDefaultRoot } from '../electron/agent/workspace.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -21,7 +22,7 @@ const rl = readline.createInterface({ input, output });
 const pendingQueue = [];
 
 const service = createAgentService({
-  roots: [process.env.JARVIS_AGENT_ROOT || 'D:\\'],
+  roots: [process.env.JARVIS_AGENT_ROOT || getDefaultRoot()],
   model: process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
   onEvent: (ev) => {
     if (ev.type === 'tool_call') {

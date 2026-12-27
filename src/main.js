@@ -4,11 +4,14 @@ import { createHudRenderer } from './components/HudRenderer.js';
 import { createAgentConsole, extractSpokenSummary } from './components/AgentConsole.js';
 import { createSoundFx } from './services/soundFx.js';
 import { createVoiceService } from './services/voiceService.js';
+import { createClapDetector } from './services/clapDetector.js';
 import { createBriefingController } from './services/briefingController.js';
 import { askJarvis } from './services/aiBrain.js';
 
 const STORAGE_KEY = 'jarvis2_ai_config_v1';
 const desktop = typeof window !== 'undefined' && window.jarvisDesktop?.isDesktop ? window.jarvisDesktop : null;
+const HOTKEY = desktop?.hotkey || 'Ctrl+Alt+J';
+const PTT_HOTKEY = desktop?.pttHotkey || 'Ctrl+Alt+Space';
 
 function loadSavedAiConfig() {
   if (desktop) {
@@ -42,13 +45,18 @@ function persistAiConfig(config) {
 const store = createJarvisStore({ aiConfig: loadSavedAiConfig() });
 let hudView = desktop?.agent ? 'agent' : 'dashboard';
 let agentSettingsCache = {
-  roots: ['D:\\'],
-  activeCwd: 'D:\\jarvis-2.0',
+  roots: [],
+  activeCwd: '',
   model: 'gemini-3.5-flash-lite',
   commandTimeoutSec: 60,
   speakReplies: true,
+  clapWake: true,
+  clapSensitivity: 'medium',
+  clapAutoCall: true,
+  openAtLogin: false,
 };
 let agentConsole = null;
+let clapDetector = null;
 
 function setHudView(nextView) {
   hudView = nextView === 'agent' && desktop?.agent ? 'agent' : 'dashboard';
@@ -68,6 +76,10 @@ function hydrateAgentSettingsModal(cfg) {
   const rootsEl = document.getElementById('settings-agent-roots');
   const timeoutEl = document.getElementById('settings-agent-timeout');
   const speakEl = document.getElementById('settings-agent-speak');
+  const clapWakeEl = document.getElementById('settings-clap-wake');
+  const clapAutoEl = document.getElementById('settings-clap-autocall');
+  const clapSensEl = document.getElementById('settings-clap-sensitivity');
+  const loginEl = document.getElementById('settings-open-login');
   const cwdEl = document.getElementById('agent-cwd-display');
   const rootsSummaryEl = document.getElementById('agent-roots-summary');
 
@@ -76,9 +88,13 @@ function hydrateAgentSettingsModal(cfg) {
   if (rootsEl && Array.isArray(cfg.roots)) rootsEl.value = cfg.roots.join('\n');
   if (timeoutEl && cfg.commandTimeoutSec) timeoutEl.value = String(cfg.commandTimeoutSec);
   if (speakEl && typeof cfg.speakReplies === 'boolean') speakEl.checked = cfg.speakReplies;
+  if (clapWakeEl && typeof cfg.clapWake === 'boolean') clapWakeEl.checked = cfg.clapWake;
+  if (clapAutoEl && typeof cfg.clapAutoCall === 'boolean') clapAutoEl.checked = cfg.clapAutoCall;
+  if (clapSensEl && cfg.clapSensitivity) clapSensEl.value = cfg.clapSensitivity;
+  if (loginEl && typeof cfg.openAtLogin === 'boolean') loginEl.checked = cfg.openAtLogin;
   if (cwdEl) {
-    const dir = cfg.activeCwd || cfg.roots?.[0] || 'D:\\';
-    cwdEl.textContent = dir;
+    const dir = cfg.activeCwd || cfg.roots?.[0] || '';
+    cwdEl.textContent = dir || 'Select folder…';
     cwdEl.title = dir;
   }
   if (rootsSummaryEl && Array.isArray(cfg.roots)) {
@@ -124,9 +140,13 @@ function renderEnvPanel(env) {
     if (env.runtimes?.java) badges.push(`Java ${env.runtimes.java}`);
     if (env.runtimes?.dart) badges.push(`Dart ${env.runtimes.dart}`);
     if (env.runtimes?.flutter) badges.push('Flutter ✓');
+    if (env.runtimes?.swift) badges.push(`Swift ${env.runtimes.swift}`);
     if (env.shell?.powershellVersion) {
       badges.push(`PS ${env.shell.powershellVersion.split('.').slice(0, 2).join('.')}`);
     }
+    if (env.shell?.zshVersion) badges.push(`zsh ${env.shell.zshVersion}`);
+    if (env.tools?.homebrew) badges.push('Homebrew ✓');
+    if (env.tools?.xcodeCli) badges.push('Xcode CLI ✓');
     if (env.tools?.git) badges.push(`Git ${env.tools.git}`);
     if (env.tools?.docker) badges.push('Docker ✓');
     if (env.tools?.ollama) badges.push(`Ollama (${env.ollamaModels?.length || 0})`);
@@ -181,10 +201,10 @@ function syncVoiceUiState(voiceState) {
 
   if (pttLabel) {
     pttLabel.textContent = listening
-      ? 'Live Call · Click or Ctrl+Alt+Space to Send'
+      ? `Live Call · Click or ${PTT_HOTKEY} to Send`
       : transcribing
         ? 'Transcribing Voice…'
-        : 'Voice Call (Ctrl+Alt+Space)';
+        : `Voice Call (${PTT_HOTKEY})`;
   }
   if (micBtn) {
     micBtn.textContent = listening ? '● Stop' : transcribing ? '…' : 'Mic';
@@ -238,9 +258,10 @@ async function populateMicSelector() {
   selectEl.innerHTML = opts.join('');
 }
 
-function triggerVoiceToggle() {
+function triggerVoiceToggle({ autoStopOnSilence = false } = {}) {
   voice.toggleListening({
     preferredDeviceId: getSavedMicId(),
+    autoStopOnSilence,
     onResult: (transcript) => handleQuery(transcript),
     onError: (msg) => {
       store.addLog('MIC', msg, 'warn');
@@ -253,8 +274,63 @@ function triggerVoiceToggle() {
   });
 }
 
+function updateClapPill(status) {
+  const pill = document.getElementById('pill-clap-wake');
+  if (!pill) return;
+  if (status === 'active') {
+    pill.textContent = 'Clap Wake ✓';
+    pill.className = 'key-pill is-ok';
+    pill.title = 'Double-clap to wake Jarvis & start call (click to disable)';
+  } else if (status === 'error') {
+    pill.textContent = 'Clap Wake !';
+    pill.className = 'key-pill is-warn';
+    pill.title = 'Microphone busy or unavailable for clap wake (click to retry)';
+  } else {
+    pill.textContent = 'Clap Wake Off';
+    pill.className = 'key-pill';
+    pill.title = 'Click to enable double-clap wake';
+  }
+}
+
+function syncClapDetector() {
+  if (!clapDetector) return;
+  if (agentSettingsCache.clapWake) {
+    clapDetector.setSensitivity(agentSettingsCache.clapSensitivity || 'medium');
+    clapDetector.start({ sensitivity: agentSettingsCache.clapSensitivity || 'medium' });
+  } else {
+    clapDetector.stop();
+    updateClapPill('stopped');
+  }
+}
+
 if (desktop) {
   document.body.classList.add('is-desktop');
+
+  // Apply platform-aware hotkey & OS labels
+  const dragLabelEl = document.querySelector('.desktop-drag-label');
+  if (dragLabelEl) dragLabelEl.textContent = `JARVIS 2.0 · ${HOTKEY.toUpperCase()}`;
+  const pttLabelEl = document.getElementById('agent-ptt-label');
+  if (pttLabelEl) pttLabelEl.textContent = `Voice Call (${PTT_HOTKEY})`;
+  const orbCallEl = document.getElementById('agent-orb-call-btn');
+  if (orbCallEl) orbCallEl.title = `Click orb to start/stop voice instruction (${PTT_HOTKEY})`;
+  const agentMicEl = document.getElementById('agent-mic-btn');
+  if (agentMicEl) agentMicEl.title = `Record voice instruction (${PTT_HOTKEY})`;
+  const agentInputElInit = document.getElementById('agent-input');
+  if (agentInputElInit) agentInputElInit.placeholder = `Give Jarvis a dev instruction… (Enter to send, ${PTT_HOTKEY} for mic)`;
+  const holoSubEl = document.getElementById('agent-holo-subtitle');
+  if (holoSubEl) holoSubEl.textContent = `Standing by. Press the orb or ${PTT_HOTKEY} to speak.`;
+  const hudMicEl = document.getElementById('mic-btn');
+  if (hudMicEl) hudMicEl.title = `Voice input (${PTT_HOTKEY})`;
+  const loginLabelEl = document.getElementById('settings-open-login-label');
+  if (loginLabelEl) {
+    loginLabelEl.textContent = desktop.isMac
+      ? 'Start Jarvis with macOS (minimized to menu bar)'
+      : 'Start Jarvis with Windows (minimized to tray)';
+  }
+  const rootsPlaceholderEl = document.getElementById('settings-agent-roots');
+  if (rootsPlaceholderEl) {
+    rootsPlaceholderEl.placeholder = desktop.isMac ? '/Users/you/Projects' : 'D:\\';
+  }
   desktop
     .loadAiConfig()
     .then((cfg) => {
@@ -352,7 +428,64 @@ if (desktop?.agent) {
   refreshStatus();
   refreshEnv(false);
 
-  document.getElementById('agent-ptt-btn')?.addEventListener('click', triggerVoiceToggle);
+  clapDetector = createClapDetector({
+    store,
+    onStatusChange: updateClapPill,
+    onDoubleClap: () => {
+      clapDetector.pause(3500);
+      desktop.wakeWindow?.().catch(() => {});
+      setHudView('agent');
+      store.wake();
+      sfx.playWake();
+      store.addLog('CLAP_WAKE', 'Double-clap detected — waking Jarvis', 'ok');
+      syncAgentHoloReadout({
+        pill: '● DOUBLE-CLAP DETECTED',
+        state: 'listening',
+        metric: 'WAKE',
+        sublabel: agentSettingsCache.clapAutoCall ? 'STARTING VOICE CALL…' : 'STANDING BY',
+        subtitle: agentSettingsCache.clapAutoCall ? 'Opening voice call…' : 'Jarvis is ready.',
+      });
+      if (agentSettingsCache.clapAutoCall && !store.getState().isListening) {
+        setTimeout(() => {
+          if (!store.getState().isListening) {
+            triggerVoiceToggle({ autoStopOnSilence: true });
+          }
+        }, 380);
+      }
+    },
+  });
+
+  desktop.agent
+    .getSettings()
+    .then((cfg) => {
+      if (cfg) {
+        agentSettingsCache = { ...agentSettingsCache, ...cfg };
+        hydrateAgentSettingsModal(agentSettingsCache);
+      }
+      syncClapDetector();
+    })
+    .catch(() => syncClapDetector());
+
+  desktop.getAutoStart?.()
+    .then((info) => {
+      if (info && typeof info.openAtLogin === 'boolean') {
+        agentSettingsCache.openAtLogin = info.openAtLogin;
+        hydrateAgentSettingsModal(agentSettingsCache);
+      }
+    })
+    .catch(() => {});
+
+  document.getElementById('pill-clap-wake')?.addEventListener('click', async () => {
+    const nextEnabled = !agentSettingsCache.clapWake;
+    agentSettingsCache.clapWake = nextEnabled;
+    const saved = await desktop.agent.setSettings({ clapWake: nextEnabled }).catch(() => null);
+    if (saved) agentSettingsCache = { ...agentSettingsCache, ...saved };
+    syncClapDetector();
+    hydrateAgentSettingsModal(agentSettingsCache);
+    store.addLog('CLAP_WAKE', nextEnabled ? 'Double-clap wake enabled' : 'Double-clap wake disabled', 'info');
+  });
+
+  document.getElementById('agent-ptt-btn')?.addEventListener('click', () => triggerVoiceToggle());
   document.getElementById('agent-orb-call-btn')?.addEventListener('click', triggerVoiceToggle);
   document.getElementById('agent-mic-btn')?.addEventListener('click', triggerVoiceToggle);
   document.getElementById('agent-env-refresh-btn')?.addEventListener('click', () => refreshEnv(true));
@@ -380,7 +513,7 @@ if (desktop?.agent) {
   });
 
   document.getElementById('agent-open-vscode-btn')?.addEventListener('click', () => {
-    const dir = agentSettingsCache.activeCwd || agentSettingsCache.roots?.[0] || 'D:\\';
+    const dir = agentSettingsCache.activeCwd || agentSettingsCache.roots?.[0] || '.';
     handleQuery(`Open ${dir} in VS Code.`);
   });
 
@@ -535,7 +668,7 @@ if (desktop?.agent) {
         state: 'ready',
         metric: 'ONLINE',
         sublabel: 'JARVIS ASSISTANT · CLICK ORB TO TALK',
-        subtitle: 'New session ready. Press the orb or Ctrl+Alt+Space to speak.',
+        subtitle: `New session ready. Press the orb or ${PTT_HOTKEY} to speak.`,
       });
     }
   });
@@ -968,10 +1101,15 @@ document.getElementById('settings-form')?.addEventListener('submit', (e) => {
       .filter(Boolean);
     const agentPatch = {
       model: document.getElementById('settings-agent-model')?.value || 'gemini-3.5-flash-lite',
-      roots: roots.length ? roots : ['D:\\'],
+      roots: roots.length ? roots : agentSettingsCache.roots,
       commandTimeoutSec: Number(document.getElementById('settings-agent-timeout')?.value) || 60,
       speakReplies: Boolean(document.getElementById('settings-agent-speak')?.checked),
+      clapWake: Boolean(document.getElementById('settings-clap-wake')?.checked),
+      clapAutoCall: Boolean(document.getElementById('settings-clap-autocall')?.checked),
+      clapSensitivity: document.getElementById('settings-clap-sensitivity')?.value || 'medium',
+      openAtLogin: Boolean(document.getElementById('settings-open-login')?.checked),
     };
+    desktop.setAutoStart?.(agentPatch.openAtLogin).catch(() => {});
     desktop.agent
       .setSettings(agentPatch)
       .then((saved) => {
@@ -979,6 +1117,7 @@ document.getElementById('settings-form')?.addEventListener('submit', (e) => {
           agentSettingsCache = { ...agentSettingsCache, ...saved };
           hydrateAgentSettingsModal(agentSettingsCache);
         }
+        syncClapDetector();
         window.__JARVIS_REFRESH_STATUS__?.();
       })
       .catch(() => {});

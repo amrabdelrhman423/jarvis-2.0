@@ -1,20 +1,37 @@
-import { app, BrowserWindow, dialog, globalShortcut, Tray, Menu, ipcMain, nativeImage, safeStorage, session, shell } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  globalShortcut,
+  Tray,
+  Menu,
+  ipcMain,
+  nativeImage,
+  safeStorage,
+  session,
+  shell,
+  systemPreferences,
+} from 'electron';
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createAppServer, loadDotEnv, setRuntimeOptions } from '../server/server.mjs';
 import { DEFAULT_AGENT_SETTINGS, loadDesktopAiConfig, saveDesktopAiConfig } from './configStore.mjs';
 import { createAgentService } from './agent/agentService.mjs';
-import { createWorkspaceGuard } from './agent/workspace.mjs';
+import { createWorkspaceGuard, getDefaultRoot } from './agent/workspace.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '..');
 const ICON_PATH = path.join(__dirname, 'icon.png');
+const IS_MAC = process.platform === 'darwin';
+const HOTKEY_LABEL = IS_MAC ? 'Cmd+Opt+J' : 'Ctrl+Alt+J';
 const GLOBAL_HOTKEY = 'CommandOrControl+Alt+J';
 const PTT_HOTKEY = 'CommandOrControl+Alt+Space';
 
 const isSmokeTest = process.argv.includes('--smoke-test');
+const startHidden = process.argv.includes('--hidden');
 
 let mainWindow = null;
 let server = null;
@@ -90,6 +107,7 @@ function createWindow(url) {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      backgroundThrottling: false,
     },
   });
 
@@ -115,7 +133,7 @@ function createWindow(url) {
     }
   });
 
-  if (!isSmokeTest) {
+  if (!isSmokeTest && !startHidden) {
     mainWindow.once('ready-to-show', () => {
       mainWindow?.show();
     });
@@ -127,9 +145,10 @@ function createWindow(url) {
 function createTray() {
   const baseIcon = loadAppIcon();
   if (!baseIcon) return;
-  const trayIcon = baseIcon.resize({ width: 16, height: 16 });
+  const iconSize = IS_MAC ? 18 : 16;
+  const trayIcon = baseIcon.resize({ width: iconSize, height: iconSize });
   tray = new Tray(trayIcon);
-  tray.setToolTip('Jarvis 2.0 HUD (Ctrl+Alt+J)');
+  tray.setToolTip(`Jarvis 2.0 HUD (${HOTKEY_LABEL})`);
   tray.setContextMenu(
     Menu.buildFromTemplate([
       {
@@ -169,6 +188,52 @@ function registerIpcHandlers() {
 
   ipcMain.handle('win:is-maximized', () => Boolean(mainWindow?.isMaximized()));
 
+  ipcMain.handle('app:wake', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return { ok: false };
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    if (IS_MAC) {
+      try {
+        app.focus({ steal: true });
+      } catch {
+        // ignore focus errors
+      }
+      mainWindow.focus();
+    } else {
+      // Briefly assert alwaysOnTop so Windows brings the app to foreground reliably
+      mainWindow.setAlwaysOnTop(true);
+      mainWindow.focus();
+      mainWindow.setAlwaysOnTop(false);
+    }
+    return { ok: true };
+  });
+
+  ipcMain.handle('app:get-autostart', () => {
+    try {
+      const settings = app.getLoginItemSettings();
+      return { openAtLogin: Boolean(settings.openAtLogin), isPackaged: app.isPackaged };
+    } catch {
+      return { openAtLogin: false, isPackaged: app.isPackaged };
+    }
+  });
+
+  ipcMain.handle('app:set-autostart', (_event, enabled) => {
+    const flag = Boolean(enabled);
+    try {
+      app.setLoginItemSettings({
+        openAtLogin: flag,
+        openAsHidden: flag,
+        args: flag ? ['--hidden'] : [],
+      });
+    } catch {
+      // Ignore login item errors in unsigned dev shells
+    }
+    const existing = loadDesktopAiConfig(getConfigPath(), getDecryptFn());
+    const nextAgent = { ...(existing.agent || DEFAULT_AGENT_SETTINGS), openAtLogin: flag };
+    saveDesktopAiConfig(getConfigPath(), { ...existing, agent: nextAgent }, getEncryptFn());
+    return { ok: true, openAtLogin: flag };
+  });
+
   ipcMain.handle('config:load', () => loadDesktopAiConfig(getConfigPath(), getDecryptFn()));
 
   ipcMain.handle('config:save', async (_event, config) => {
@@ -204,7 +269,7 @@ function registerIpcHandlers() {
     if (!mainWindow || mainWindow.isDestroyed()) return { canceled: true };
     const result = await dialog.showOpenDialog(mainWindow, {
       title: 'Select Active Project Folder',
-      defaultPath: agentService?.getSettings().activeCwd || 'D:\\',
+      defaultPath: agentService?.getSettings().activeCwd || getDefaultRoot(),
       properties: ['openDirectory'],
     });
     if (result.canceled || !result.filePaths?.length) {
@@ -235,14 +300,24 @@ function registerIpcHandlers() {
       return { ok: false, error: 'Invalid folder path' };
     }
     try {
-      const roots = agentService?.getSettings().roots || ['D:\\'];
+      const roots = agentService?.getSettings().roots || [getDefaultRoot()];
       const guard = createWorkspaceGuard({ roots });
       const resolved = guard.resolveInside(dir.trim(), { allowSecret: true });
-      const child = spawn('cmd.exe', ['/d', '/s', '/c', 'code', resolved], {
-        detached: true,
-        stdio: 'ignore',
-        windowsHide: true,
-      });
+      let child;
+      if (process.platform === 'win32') {
+        child = spawn('cmd.exe', ['/d', '/s', '/c', 'code', resolved], {
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: true,
+        });
+      } else if (IS_MAC) {
+        const hasCodeCli = fs.existsSync('/usr/local/bin/code') || fs.existsSync('/opt/homebrew/bin/code');
+        child = hasCodeCli
+          ? spawn('code', [resolved], { detached: true, stdio: 'ignore' })
+          : spawn('open', ['-a', 'Visual Studio Code', resolved], { detached: true, stdio: 'ignore' });
+      } else {
+        child = spawn('code', [resolved], { detached: true, stdio: 'ignore' });
+      }
       child.unref();
       return { ok: true, path: resolved };
     } catch (err) {
@@ -366,8 +441,17 @@ if (!hasLock) {
 
   app.whenReady().then(async () => {
     loadDotEnv(app.getPath('userData'));
-    loadDotEnv(path.dirname(app.getPath('exe')));
+    const exeDir = path.dirname(app.getPath('exe'));
+    loadDotEnv(exeDir);
+    if (IS_MAC && app.isPackaged) {
+      // Allow placing .env beside Jarvis 2.0.app on macOS
+      loadDotEnv(path.resolve(exeDir, '..', '..', '..'));
+    }
     loadDotEnv(ROOT_DIR);
+
+    if (IS_MAC && !isSmokeTest && typeof systemPreferences?.askForMediaAccess === 'function') {
+      systemPreferences.askForMediaAccess('microphone').catch(() => {});
+    }
 
     const savedCfg = loadDesktopAiConfig(getConfigPath(), getDecryptFn());
     if (savedCfg.geminiKey && !process.env.GEMINI_API_KEY) {
@@ -381,7 +465,7 @@ if (!hasLock) {
     const taskFilePath = path.join(app.getPath('userData'), 'tasks.json');
     setRuntimeOptions({
       taskFilePath,
-      getWorkspaceRoots: () => agentService?.getSettings().roots || agentCfg.roots || ['D:\\'],
+      getWorkspaceRoots: () => agentService?.getSettings().roots || agentCfg.roots || [getDefaultRoot()],
     });
     agentService = createAgentService({
       roots: agentCfg.roots,
@@ -389,6 +473,10 @@ if (!hasLock) {
       model: agentCfg.model,
       commandTimeoutSec: agentCfg.commandTimeoutSec,
       speakReplies: agentCfg.speakReplies,
+      clapWake: agentCfg.clapWake,
+      clapSensitivity: agentCfg.clapSensitivity,
+      clapAutoCall: agentCfg.clapAutoCall,
+      openAtLogin: agentCfg.openAtLogin,
       auditLogPath: path.join(app.getPath('userData'), 'agent-audit.log'),
       taskFilePath,
       onTasksChanged: () => {
@@ -443,6 +531,13 @@ if (!hasLock) {
     } catch {
       // Ignore push-to-talk hotkey registration conflicts
     }
+  });
+
+  app.on('activate', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
   });
 
   app.on('window-all-closed', () => {

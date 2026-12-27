@@ -4,7 +4,7 @@ import { execFile, spawn } from 'node:child_process';
 import { FunctionTool } from '@google/adk';
 import { z } from 'zod';
 import { classifyCommand } from './commandPolicy.mjs';
-import { runCommand, rewriteNpmForPowerShell } from './terminal.mjs';
+import { runCommand, rewriteNpmForPowerShell, getDefaultShell } from './terminal.mjs';
 import { detectDevEnvironment } from './envDetect.mjs';
 import { isSecretFile } from './workspace.mjs';
 
@@ -138,8 +138,10 @@ export function buildDiffPreview(beforeText, afterText, maxLines = 24) {
 
 export function buildApprovalPreview(toolName, args = {}, workspace, activeCwd = '') {
   if (toolName === 'run_terminal_command') {
-    const shell = args.shell || 'powershell';
-    const cmd = shell === 'powershell' ? rewriteNpmForPowerShell(args.command || '') : String(args.command || '');
+    const shell = args.shell || getDefaultShell();
+    const cmd = shell === 'powershell' && process.platform === 'win32'
+      ? rewriteNpmForPowerShell(args.command || '')
+      : String(args.command || '');
     const cwd = args.cwd || activeCwd || workspace?.roots?.[0] || process.cwd();
     const policy = classifyCommand(args.command || '', shell);
     return {
@@ -209,7 +211,7 @@ export function createDevTools({
   const detectEnvTool = new FunctionTool({
     name: 'detect_dev_environment',
     description:
-      'Detects programming languages, SDK versions, installed developer tools, Ollama models, terminal/shell details, and known PATH issues on this Windows machine.',
+      'Detects programming languages, SDK versions, installed developer tools, Ollama models, terminal/shell details, and known PATH issues on this machine.',
     parameters: z.object({
       force: z.boolean().optional().describe('Set true to bypass the 10-minute cache and re-probe live.'),
     }),
@@ -221,19 +223,20 @@ export function createDevTools({
   const runTerminalTool = new FunctionTool({
     name: 'run_terminal_command',
     description:
-      'Runs a command in PowerShell, cmd, or WSL inside an allowed project folder. Read-only commands run automatically; modifying commands pause for user approval; destructive commands are blocked. Note: under PowerShell, npm/npx are automatically run via "cmd /c".',
+      'Runs a shell command inside an allowed project folder (PowerShell/cmd/WSL on Windows, zsh/bash on macOS/Linux). Read-only commands run automatically; modifying commands pause for user approval; destructive commands are blocked. Note: under Windows PowerShell, npm/npx are automatically run via "cmd /c".',
     parameters: z.object({
       command: z.string().min(1).describe('The exact shell command to run.'),
-      cwd: z.string().optional().describe('Working directory (must be inside an allowed folder). Defaults to the first allowed folder.'),
-      shell: z.enum(['powershell', 'cmd', 'wsl']).optional().describe('Shell to execute in. Defaults to powershell.'),
+      cwd: z.string().optional().describe('Working directory (must be inside an allowed folder). Defaults to the active project folder.'),
+      shell: z.enum(['powershell', 'cmd', 'wsl', 'zsh', 'bash']).optional().describe('Shell to execute in (defaults to powershell on Windows, zsh on macOS, bash on Linux).'),
       timeoutSec: z.number().int().min(1).max(600).optional().describe('Timeout in seconds (default 60, max 600).'),
     }),
     requireConfirmation: (args) => {
-      const policy = classifyCommand(args.command, args.shell || 'powershell');
+      const policy = classifyCommand(args.command, args.shell || getDefaultShell());
       return policy.level === 'approve';
     },
     execute: async ({ command, cwd, shell, timeoutSec }) => {
-      const policy = classifyCommand(command, shell || 'powershell');
+      const effectiveShell = shell || getDefaultShell();
+      const policy = classifyCommand(command, effectiveShell);
       if (policy.level === 'blocked') {
         auditLog({ tool: 'run_terminal_command', blocked: true, command, reason: policy.reason });
         return { status: 'blocked', error: `Blocked command: ${policy.reason}` };
@@ -249,7 +252,7 @@ export function createDevTools({
       const result = await runCommand({
         command,
         cwd: safeCwd,
-        shell: shell || 'powershell',
+        shell: effectiveShell,
         timeoutSec: timeoutSec || defaultTimeoutSec,
         signal: getAbortSignal(),
       });
@@ -454,10 +457,11 @@ export function createDevTools({
         try {
           const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
           npmScripts = pkg.scripts || {};
-          if (npmScripts.test) suggestedCommands.push('cmd /c npm test');
-          if (npmScripts.dev) suggestedCommands.push('cmd /c npm run dev');
-          if (npmScripts.start) suggestedCommands.push('cmd /c npm start');
-          if (npmScripts.build) suggestedCommands.push('cmd /c npm run build');
+          const npmPrefix = process.platform === 'win32' ? 'cmd /c npm' : 'npm';
+          if (npmScripts.test) suggestedCommands.push(`${npmPrefix} test`);
+          if (npmScripts.dev) suggestedCommands.push(`${npmPrefix} run dev`);
+          if (npmScripts.start) suggestedCommands.push(`${npmPrefix} start`);
+          if (npmScripts.build) suggestedCommands.push(`${npmPrefix} run build`);
         } catch {
           // ignore malformed package.json
         }
@@ -477,7 +481,7 @@ export function createDevTools({
       }
       if (fs.existsSync(path.join(resolved, 'build.gradle')) || fs.existsSync(path.join(resolved, 'build.gradle.kts'))) {
         types.push('java-gradle');
-        suggestedCommands.push('gradlew test');
+        suggestedCommands.push(process.platform === 'win32' ? 'gradlew test' : './gradlew test');
       }
       if (fs.existsSync(path.join(resolved, 'Dockerfile')) || fs.existsSync(path.join(resolved, 'docker-compose.yml'))) {
         types.push('docker');
@@ -496,11 +500,21 @@ export function createDevTools({
     }),
     execute: async ({ path: targetPath }) => {
       const resolved = workspace.resolveInside(targetPath);
-      const child = spawn('cmd.exe', ['/d', '/s', '/c', 'code', resolved], {
-        detached: true,
-        stdio: 'ignore',
-        windowsHide: true,
-      });
+      let child;
+      if (process.platform === 'win32') {
+        child = spawn('cmd.exe', ['/d', '/s', '/c', 'code', resolved], {
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: true,
+        });
+      } else if (process.platform === 'darwin') {
+        const hasCodeCli = fs.existsSync('/usr/local/bin/code') || fs.existsSync('/opt/homebrew/bin/code');
+        child = hasCodeCli
+          ? spawn('code', [resolved], { detached: true, stdio: 'ignore' })
+          : spawn('open', ['-a', 'Visual Studio Code', resolved], { detached: true, stdio: 'ignore' });
+      } else {
+        child = spawn('code', [resolved], { detached: true, stdio: 'ignore' });
+      }
       child.unref();
       return { status: 'opened', app: 'vscode', path: resolved };
     },
@@ -508,7 +522,7 @@ export function createDevTools({
 
   const openFolderTool = new FunctionTool({
     name: 'open_folder',
-    description: 'Opens an allowed folder in Windows Explorer.',
+    description: 'Opens an allowed folder in the system file manager (Explorer / Finder).',
     parameters: z.object({
       path: z.string().min(1).describe('Folder path inside an allowed workspace.'),
     }),
@@ -516,8 +530,14 @@ export function createDevTools({
       const resolved = workspace.resolveInside(targetPath, { allowSecret: true });
       if (typeof openFolderFn === 'function') {
         await openFolderFn(resolved);
-      } else {
+      } else if (process.platform === 'win32') {
         const child = spawn('explorer.exe', [resolved], { detached: true, stdio: 'ignore', windowsHide: true });
+        child.unref();
+      } else if (process.platform === 'darwin') {
+        const child = spawn('open', [resolved], { detached: true, stdio: 'ignore' });
+        child.unref();
+      } else {
+        const child = spawn('xdg-open', [resolved], { detached: true, stdio: 'ignore' });
         child.unref();
       }
       return { status: 'opened', path: resolved };
@@ -537,12 +557,18 @@ export function createDevTools({
       }
       if (typeof openUrlFn === 'function') {
         await openUrlFn(trimmed);
-      } else {
+      } else if (process.platform === 'win32') {
         const child = spawn('cmd.exe', ['/d', '/s', '/c', 'start', '', trimmed], {
           detached: true,
           stdio: 'ignore',
           windowsHide: true,
         });
+        child.unref();
+      } else if (process.platform === 'darwin') {
+        const child = spawn('open', [trimmed], { detached: true, stdio: 'ignore' });
+        child.unref();
+      } else {
+        const child = spawn('xdg-open', [trimmed], { detached: true, stdio: 'ignore' });
         child.unref();
       }
       return { status: 'opened', url: trimmed };

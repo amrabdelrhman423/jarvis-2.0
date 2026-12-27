@@ -50,6 +50,21 @@ export function parseDartVersion(text) {
   return m ? m[1] : null;
 }
 
+export function parsePythonVersion(text) {
+  const m = String(text || '').match(/Python\s+(\d+\.\d+\.\d+)/i);
+  return m ? m[1] : null;
+}
+
+export function parseZshVersion(text) {
+  const m = String(text || '').match(/zsh\s+([^\s(]+)/i);
+  return m ? m[1] : null;
+}
+
+export function parseHomebrewVersion(text) {
+  const m = String(text || '').match(/Homebrew\s+([^\s]+)/i);
+  return m ? m[1] : null;
+}
+
 export function parsePyLauncherOutput(text) {
   const entries = [];
   for (const line of String(text || '').split(/\r?\n/)) {
@@ -127,9 +142,158 @@ async function whereFirst(cmd) {
   return res.stdout.split(/\r?\n/)[0].trim();
 }
 
+async function whichFirst(cmd) {
+  const res = await runProbe('which', [cmd], 4000);
+  if (!res.ok || !res.stdout) return '';
+  return res.stdout.split(/\r?\n/)[0].trim();
+}
+
+async function detectPosixEnvironment() {
+  const isMac = process.platform === 'darwin';
+  const [
+    zshRes,
+    bashRes,
+    swVersRes,
+    nodeRes,
+    npmRes,
+    pyRes,
+    pythonWhere,
+    javaRes,
+    dartRes,
+    flutterWhere,
+    gitRes,
+    dockerRes,
+    ollamaVerRes,
+    ollamaListRes,
+    codeWhere,
+    adbWhere,
+    gcloudWhere,
+    brewWhere,
+    brewVerRes,
+    xcodeRes,
+    goRes,
+    dotnetRes,
+    rustRes,
+    clangRes,
+    swiftRes,
+  ] = await Promise.all([
+    runProbe('zsh', ['--version'], 4000),
+    runProbe('bash', ['--version'], 4000),
+    isMac ? runProbe('sw_vers', ['-productVersion'], 4000) : Promise.resolve({ ok: false, stdout: '' }),
+    runProbe('node', ['-v'], 4000),
+    runProbe('npm', ['--version'], 6000),
+    runProbe('python3', ['--version'], 4000),
+    whichFirst('python3'),
+    runProbe('java', ['-version'], 6000),
+    runProbe('dart', ['--version'], 6000),
+    whichFirst('flutter'),
+    runProbe('git', ['--version'], 4000),
+    runProbe('docker', ['--version'], 5000),
+    runProbe('ollama', ['--version'], 5000),
+    runProbe('ollama', ['list'], 5000),
+    whichFirst('code'),
+    whichFirst('adb'),
+    whichFirst('gcloud'),
+    whichFirst('brew'),
+    runProbe('brew', ['--version'], 5000),
+    isMac ? runProbe('xcode-select', ['-p'], 4000) : Promise.resolve({ ok: false, stdout: '' }),
+    runProbe('go', ['version'], 3000),
+    runProbe('dotnet', ['--version'], 3000),
+    runProbe('rustc', ['--version'], 3000),
+    runProbe('clang', ['--version'], 3000),
+    isMac ? runProbe('swift', ['--version'], 4000) : Promise.resolve({ ok: false, stdout: '' }),
+  ]);
+
+  const zshVersion = parseZshVersion(zshRes.combined);
+  const bashMatch = String(bashRes.combined || '').match(/version\s+([^\s(]+)/i);
+  const bashVersion = bashMatch ? bashMatch[1] : null;
+  const macosVersion = isMac && swVersRes.ok && swVersRes.stdout ? swVersRes.stdout.trim() : null;
+  const pyVersion = parsePythonVersion(pyRes.combined);
+  const swiftMatch = String(swiftRes.combined || '').match(/Swift version\s+([^\s(]+)/i);
+
+  const runtimes = {
+    node: parseNodeVersion(nodeRes.combined),
+    npm: npmRes.ok ? npmRes.stdout.split(/\r?\n/)[0].trim() : null,
+    python: pyVersion,
+    pythonPath: pyVersion ? pythonWhere || null : null,
+    java: parseJavaVersion(javaRes.combined),
+    dart: parseDartVersion(dartRes.combined),
+    flutter: flutterWhere ? path.dirname(path.dirname(flutterWhere)) : null,
+    go: goRes.ok ? goRes.stdout.split(/\r?\n/)[0].trim() : null,
+    dotnet: dotnetRes.ok ? dotnetRes.stdout.split(/\r?\n/)[0].trim() : null,
+    rust: rustRes.ok ? rustRes.stdout.split(/\r?\n/)[0].trim() : null,
+    gcc: clangRes.ok ? clangRes.stdout.split(/\r?\n/)[0].trim() : null,
+    swift: swiftMatch ? swiftMatch[1] : null,
+  };
+
+  const gitMatch = gitRes.combined.match(/git version\s+([^\s]+)/i);
+  const dockerMatch = dockerRes.combined.match(/Docker version\s+([^,\s]+)/i);
+  const ollamaMatch = ollamaVerRes.combined.match(/version is\s+([^\s]+)/i);
+  const hasMacVsCodeApp = isMac && fs.existsSync('/Applications/Visual Studio Code.app');
+
+  const tools = {
+    git: gitMatch ? gitMatch[1] : null,
+    docker: dockerMatch ? dockerMatch[1] : null,
+    ollama: ollamaMatch ? ollamaMatch[1] : null,
+    vscode: Boolean(codeWhere || hasMacVsCodeApp),
+    adb: Boolean(adbWhere),
+    gcloud: Boolean(gcloudWhere),
+    homebrew: parseHomebrewVersion(brewVerRes.combined) || (brewWhere ? 'installed' : null),
+    xcodeCli: isMac ? Boolean(xcodeRes.ok && xcodeRes.stdout) : false,
+  };
+
+  const ollamaModels = ollamaListRes.ok ? parseOllamaList(ollamaListRes.stdout) : [];
+
+  const shell = {
+    defaultShell: isMac ? 'zsh' : 'bash',
+    zshVersion,
+    bashVersion,
+    macosVersion,
+    cmdAvailable: false,
+    wslDistros: [],
+  };
+
+  const issues = [];
+  if (isMac && !tools.xcodeCli) {
+    issues.push('Xcode Command Line Tools not detected (run "xcode-select --install" for git/clang)');
+  }
+
+  const summaryParts = [];
+  if (runtimes.node) summaryParts.push(`Node ${runtimes.node}`);
+  if (runtimes.python) summaryParts.push(`Py ${runtimes.python}`);
+  if (runtimes.java) summaryParts.push(`Java ${runtimes.java}`);
+  if (runtimes.dart) summaryParts.push(`Dart ${runtimes.dart}`);
+  if (runtimes.swift) summaryParts.push(`Swift ${runtimes.swift}`);
+  if (isMac && zshVersion) summaryParts.push(`zsh ${zshVersion}`);
+  else if (bashVersion) summaryParts.push(`bash ${bashVersion}`);
+  if (macosVersion) summaryParts.push(`macOS ${macosVersion}`);
+
+  return {
+    os: {
+      platform: os.platform(),
+      release: os.release(),
+      arch: os.arch(),
+      hostname: os.hostname(),
+    },
+    shell,
+    runtimes,
+    tools,
+    ollamaModels,
+    issues,
+    summary: summaryParts.join(' · ') || `${os.platform()}/${os.arch()}`,
+    detectedAt: new Date().toISOString(),
+  };
+}
+
 export async function detectDevEnvironment({ force = false } = {}) {
   const now = Date.now();
   if (!force && cachedEnv && now - cachedAt < CACHE_TTL_MS) {
+    return cachedEnv;
+  }
+
+  if (process.platform !== 'win32') {
+    cachedEnv = await detectPosixEnvironment();
+    cachedAt = now;
     return cachedEnv;
   }
 

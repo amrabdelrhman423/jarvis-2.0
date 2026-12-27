@@ -37,7 +37,7 @@ test('workspaceGuard enforces allowed folders, blocks traversal and secret files
     const linkDir = path.join(allowedDir, 'escape-link');
     let linked = false;
     try {
-      fs.symlinkSync(outsideDir, linkDir, 'junction');
+      fs.symlinkSync(outsideDir, linkDir, process.platform === 'win32' ? 'junction' : 'dir');
       linked = true;
     } catch (err) {
       if (err?.code !== 'EPERM') throw err;

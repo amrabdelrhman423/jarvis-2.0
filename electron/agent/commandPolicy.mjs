@@ -33,6 +33,17 @@ const BLOCKED_RULES = [
     re: /\b(remove-item|del|rd|rmdir)\b[^\n]*c:[\\/]windows\b/i,
     reason: 'Deleting files inside C:\\Windows is blocked',
   },
+  {
+    re: /\bdiskutil\s+(eraseDisk|eraseVolume|zeroDisk|randomDisk|partitionDisk|apfs\s+deleteContainer)\b/i,
+    reason: 'Disk formatting or erasure is blocked',
+  },
+  { re: /\b(reboot|halt|poweroff)\b/i, reason: 'System power control is blocked' },
+  {
+    re: /\bsudo\s+rm\s+[^\n]*(-[a-z]*r[a-z]*f|-[a-z]*f[a-z]*r)/i,
+    reason: 'Recursive sudo deletion is blocked',
+  },
+  { re: /\bcsrutil\s+disable\b/i, reason: 'Disabling System Integrity Protection is blocked' },
+  { re: /\bdd\s+[^\n]*\bof=\/dev\//i, reason: 'Raw disk block writes are blocked' },
 ];
 
 // Any shell metacharacter that can chain, redirect, substitute, or pipe commands
@@ -46,7 +57,7 @@ const SAFE_READONLY_PATTERNS = [
   /^git\s+tag(\s+(-l|--list))*\s*$/i,
 
   // Language / toolchain version checks
-  /^(node|npm|npx|python|py|pip|java|javac|dart|flutter|go|dotnet|rustc|cargo|gcc|g\+\+|clang|docker|wsl|ollama|gcloud|adb|git|code)\s+(-v|-V|--version|-version|version)\s*$/i,
+  /^(node|npm|npx|python|python3|py|pip|pip3|java|javac|dart|flutter|go|dotnet|rustc|cargo|gcc|g\+\+|clang|swift|brew|zsh|bash|docker|wsl|ollama|gcloud|adb|git|code)\s+(-v|-V|--version|-version|version)\s*$/i,
   /^py\s+-0p?\s*$/i,
 
   // Read-only npm queries (with optional cmd /c prefix)
@@ -55,6 +66,14 @@ const SAFE_READONLY_PATTERNS = [
   // Basic filesystem & identity inspection
   /^(dir|ls|pwd|whoami|hostname|ver|where|which)(\s|$)/i,
   /^get-(childitem|location|date|process|host)(\s|$)/i,
+
+  // macOS & POSIX read-only diagnostics
+  /^(sw_vers|uname)(\s+(-a|-m|-r|-s|-productVersion|-productName))*\s*$/i,
+  /^brew\s+(--version|-v|list|outdated|info|config|doctor)(\s|$)/i,
+  /^xcode-select\s+(-p|--print-path|-v|--version)\s*$/i,
+  /^pmset\s+-g\s+batt\s*$/i,
+  /^df\s+(-h|-k|-H)\s*$/i,
+  /^lsof\s+-iTCP\s+-sTCP:LISTEN(\s+-nP|\s+-P|\s+-n)*\s*$/i,
 
   // Dev runtime status checks
   /^flutter\s+(doctor|devices|emulators)(\s|$)/i,

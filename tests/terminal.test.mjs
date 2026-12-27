@@ -17,9 +17,10 @@ test('capOutput truncates outputs larger than maxBytes while preserving head and
 });
 
 test('runCommand executes node snippet and kills long-running processes on timeout', async () => {
+  const testShell = process.platform === 'win32' ? 'cmd' : 'sh';
   const okRes = await runCommand({
     command: 'node -e "console.log(42)"',
-    shell: 'cmd',
+    shell: testShell,
     timeoutSec: 10,
   });
   assert.equal(okRes.exitCode, 0);
@@ -28,7 +29,7 @@ test('runCommand executes node snippet and kills long-running processes on timeo
 
   const slowRes = await runCommand({
     command: 'node -e "setTimeout(() => {}, 10000)"',
-    shell: 'cmd',
+    shell: testShell,
     timeoutSec: 1,
   });
   assert.equal(slowRes.timedOut, true);

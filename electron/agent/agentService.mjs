@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { InMemoryRunner } from '@google/adk';
-import { createWorkspaceGuard } from './workspace.mjs';
+import { createWorkspaceGuard, getDefaultRoot } from './workspace.mjs';
 import { createDevTools, buildApprovalPreview } from './tools.mjs';
 import { createDevAgent, DEFAULT_AGENT_MODEL } from './devAgent.mjs';
 import { detectDevEnvironment } from './envDetect.mjs';
@@ -12,11 +12,15 @@ const USER_ID = 'local_dev';
 const DEFAULT_APPROVAL_TIMEOUT_MS = 5 * 60 * 1000;
 
 export function createAgentService({
-  roots = ['D:\\'],
+  roots = [getDefaultRoot()],
   activeCwd = '',
   model = DEFAULT_AGENT_MODEL,
   commandTimeoutSec = 60,
   speakReplies = true,
+  clapWake = true,
+  clapSensitivity = 'medium',
+  clapAutoCall = true,
+  openAtLogin = false,
   auditLogPath = null,
   taskFilePath = null,
   onTasksChanged = () => {},
@@ -27,7 +31,7 @@ export function createAgentService({
   openUrlFn = null,
   runnerFactory = null, // Injectable for unit tests
 } = {}) {
-  const initialRoots = Array.isArray(roots) && roots.length ? roots : ['D:\\'];
+  const initialRoots = Array.isArray(roots) && roots.length ? roots : [getDefaultRoot()];
   let workspace = createWorkspaceGuard({ roots: initialRoots });
 
   function pickDefaultCwd(preferred, ws) {
@@ -47,11 +51,22 @@ export function createAgentService({
     model: model || DEFAULT_AGENT_MODEL,
     commandTimeoutSec: Number(commandTimeoutSec) || 60,
     speakReplies: speakReplies !== false,
+    clapWake: clapWake !== false,
+    clapSensitivity: ['low', 'medium', 'high'].includes(String(clapSensitivity || '').toLowerCase())
+      ? String(clapSensitivity).toLowerCase()
+      : 'medium',
+    clapAutoCall: clapAutoCall !== false,
+    openAtLogin: Boolean(openAtLogin),
   };
 
   let runner = null;
   let sessionId = null;
-  let envSummary = 'Windows PC (probing...)';
+  let envSummary =
+    process.platform === 'darwin'
+      ? 'macOS (probing...)'
+      : process.platform === 'win32'
+        ? 'Windows PC (probing...)'
+        : 'Linux PC (probing...)';
   let activeAbortController = null;
   let isBusy = false;
   const messageQueue = [];
@@ -337,11 +352,18 @@ export function createAgentService({
     if (typeof patch.speakReplies === 'boolean') {
       next.speakReplies = patch.speakReplies;
     }
-    const needsRebuild =
+    const existing =
       next.model !== settings.model ||
       next.activeCwd !== settings.activeCwd ||
       next.commandTimeoutSec !== settings.commandTimeoutSec ||
       JSON.stringify(next.roots) !== JSON.stringify(settings.roots);
+    if (typeof patch.clapWake === 'boolean') next.clapWake = patch.clapWake;
+    if (['low', 'medium', 'high'].includes(String(patch.clapSensitivity || '').toLowerCase())) {
+      next.clapSensitivity = String(patch.clapSensitivity).toLowerCase();
+    }
+    if (typeof patch.clapAutoCall === 'boolean') next.clapAutoCall = patch.clapAutoCall;
+    if (typeof patch.openAtLogin === 'boolean') next.openAtLogin = patch.openAtLogin;
+    const needsRebuild = existing;
     workspace = createWorkspaceGuard({ roots: next.roots });
     next.roots = [...workspace.roots];
     next.activeCwd = pickDefaultCwd(next.activeCwd, workspace);

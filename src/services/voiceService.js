@@ -157,7 +157,7 @@ export function createVoiceService(store) {
     recordChunks = [];
   }
 
-  function startMicLevelMeter(stream) {
+  function startMicLevelMeter(stream, { autoStopOnSilence = false, onSilenceStop = null } = {}) {
     const AudioCtx = globalThis.AudioContext || globalThis.webkitAudioContext;
     if (!AudioCtx) return;
     try {
@@ -167,6 +167,10 @@ export function createVoiceService(store) {
       analyser.fftSize = 256;
       source.connect(analyser);
       const data = new Uint8Array(analyser.frequencyBinCount);
+      const startedAt = Date.now();
+      let heardSpeech = false;
+      let lastLoudAt = startedAt;
+
       micMeterTimer = setInterval(() => {
         analyser.getByteTimeDomainData(data);
         let sumSq = 0;
@@ -177,6 +181,20 @@ export function createVoiceService(store) {
         const rms = Math.sqrt(sumSq / data.length);
         const level = Math.min(1, Math.max(0.08, rms * 4.2));
         store.setAudioLevel(level);
+
+        if (autoStopOnSilence && typeof onSilenceStop === 'function') {
+          const now = Date.now();
+          if (now - startedAt > 350) {
+            if (rms >= 0.04) {
+              heardSpeech = true;
+              lastLoudAt = now;
+            } else if (heardSpeech && now - lastLoudAt >= 1700) {
+              onSilenceStop();
+            } else if (!heardSpeech && now - startedAt >= 5500) {
+              onSilenceStop();
+            }
+          }
+        }
       }, 40);
     } catch {
       // Fallback gracefully if Web Audio analyser cannot attach
@@ -257,7 +275,13 @@ export function createVoiceService(store) {
     }
   }
 
-  function startDesktopListening({ onResult, onError, onStateChange, preferredDeviceId = '' }) {
+  function startDesktopListening({
+    onResult,
+    onError,
+    onStateChange,
+    preferredDeviceId = '',
+    autoStopOnSilence = false,
+  }) {
     if (!navigator?.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
       if (onError) onError('Microphone recording is unavailable in this desktop environment.');
       return false;
@@ -276,7 +300,18 @@ export function createVoiceService(store) {
         }
 
         mediaStream = stream;
-        startMicLevelMeter(stream);
+        startMicLevelMeter(stream, {
+          autoStopOnSilence,
+          onSilenceStop: () => {
+            if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+              try {
+                mediaRecorder.stop();
+              } catch {
+                // ignore stop errors
+              }
+            }
+          },
+        });
         recordChunks = [];
         const preferredMime =
           typeof MediaRecorder.isTypeSupported === 'function' && MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
@@ -362,9 +397,9 @@ export function createVoiceService(store) {
     return true;
   }
 
-  function startListening({ onResult, onError, onStateChange, preferredDeviceId = '' }) {
+  function startListening({ onResult, onError, onStateChange, preferredDeviceId = '', autoStopOnSilence = false }) {
     if (isDesktop) {
-      return startDesktopListening({ onResult, onError, onStateChange, preferredDeviceId });
+      return startDesktopListening({ onResult, onError, onStateChange, preferredDeviceId, autoStopOnSilence });
     }
 
     if (!SpeechRec) {
@@ -424,12 +459,12 @@ export function createVoiceService(store) {
     store.setListening(false);
   }
 
-  function toggleListening({ onResult, onError, onStateChange, preferredDeviceId = '' }) {
+  function toggleListening({ onResult, onError, onStateChange, preferredDeviceId = '', autoStopOnSilence = false }) {
     if (store.getState().isListening) {
       stopListening();
       return false;
     }
-    return startListening({ onResult, onError, onStateChange, preferredDeviceId });
+    return startListening({ onResult, onError, onStateChange, preferredDeviceId, autoStopOnSilence });
   }
 
   return {
