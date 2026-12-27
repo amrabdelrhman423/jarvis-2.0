@@ -428,10 +428,28 @@ if (desktop?.agent) {
   refreshStatus();
   refreshEnv(false);
 
+  let clapFlashTimer = null;
   clapDetector = createClapDetector({
     store,
+    getPreferredDeviceId: () => getSavedMicId(),
     onStatusChange: updateClapPill,
+    onClap: () => {
+      const pill = document.getElementById('pill-clap-wake');
+      if (pill && clapDetector?.isRunning?.()) {
+        pill.textContent = 'Clap 1/2…';
+        pill.className = 'key-pill is-ok';
+        if (clapFlashTimer) clearTimeout(clapFlashTimer);
+        clapFlashTimer = setTimeout(() => {
+          clapFlashTimer = null;
+          if (clapDetector?.isRunning?.()) updateClapPill('active');
+        }, 900);
+      }
+    },
     onDoubleClap: () => {
+      if (clapFlashTimer) {
+        clearTimeout(clapFlashTimer);
+        clapFlashTimer = null;
+      }
       clapDetector.pause(3500);
       desktop.wakeWindow?.().catch(() => {});
       setHudView('agent');
@@ -1118,6 +1136,10 @@ document.getElementById('settings-form')?.addEventListener('submit', (e) => {
           hydrateAgentSettingsModal(agentSettingsCache);
         }
         syncClapDetector();
+        if (micEl) {
+          clapDetector?.stop();
+          syncClapDetector();
+        }
         window.__JARVIS_REFRESH_STATUS__?.();
       })
       .catch(() => {});

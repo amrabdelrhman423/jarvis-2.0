@@ -64,3 +64,28 @@ test('createClapClassifier detects double-clap, ignores single claps and low-fre
   assert.equal(clf.processFrame({ rms: 0.4, highRatio: 1.6, now: 2600 }), 'none');
   assert.equal(doubleCount, 1);
 });
+
+test('createClapClassifier catches realistic laptop-mic double claps while rejecting desk thumps', () => {
+  let doubleCount = 0;
+  const clf = createClapClassifier({
+    sensitivity: 'medium',
+    onDoubleClap: () => {
+      doubleCount += 1;
+    },
+  });
+
+  // Quiet room baseline
+  for (let t = 0; t < 400; t += 20) {
+    assert.equal(clf.processFrame({ rms: 0.012, peak: 0.04, highRatio: 0.3, now: t }), 'none');
+  }
+
+  // Heavy low-frequency desk thump (high peak & rms, low highRatio) must still be ignored
+  assert.equal(clf.processFrame({ rms: 0.35, peak: 0.8, highRatio: 0.25, now: 420 }), 'none');
+  assert.equal(doubleCount, 0);
+
+  // Typical sitting-distance laptop mic double clap (moderate rms, sharp peak)
+  assert.equal(clf.processFrame({ rms: 0.055, peak: 0.24, highRatio: 0.58, now: 600 }), 'clap');
+  assert.equal(clf.processFrame({ rms: 0.014, peak: 0.05, highRatio: 0.3, now: 820 }), 'none');
+  assert.equal(clf.processFrame({ rms: 0.055, peak: 0.24, highRatio: 0.58, now: 900 }), 'double');
+  assert.equal(doubleCount, 1);
+});

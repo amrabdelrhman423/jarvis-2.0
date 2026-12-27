@@ -5,14 +5,14 @@
  */
 
 export const CLAP_PRESETS = {
-  low: { minRms: 0.24, spikeRatio: 5.5, minHighRatio: 1.05, onsetRatio: 1.7 },
-  medium: { minRms: 0.16, spikeRatio: 4.0, minHighRatio: 0.85, onsetRatio: 1.55 },
-  high: { minRms: 0.10, spikeRatio: 2.9, minHighRatio: 0.65, onsetRatio: 1.4 },
+  low: { minRms: 0.11, minPeak: 0.30, spikeRatio: 4.2, minHighRatio: 0.55, onsetRatio: 1.5 },
+  medium: { minRms: 0.06, minPeak: 0.18, spikeRatio: 3.0, minHighRatio: 0.42, onsetRatio: 1.35 },
+  high: { minRms: 0.035, minPeak: 0.11, spikeRatio: 2.3, minHighRatio: 0.34, onsetRatio: 1.25 },
 };
 
 const LOCKOUT_MS = 130;
 const DOUBLE_CLAP_MIN_MS = 140;
-const DOUBLE_CLAP_MAX_MS = 750;
+const DOUBLE_CLAP_MAX_MS = 850;
 const COOLDOWN_MS = 2200;
 
 export function pickBackgroundMic(devices = []) {
@@ -74,23 +74,30 @@ export function createClapClassifier({
      * Feeds a single audio analysis frame.
      * @returns {'none' | 'clap' | 'double'}
      */
-    processFrame({ rms, highRatio = 1, now = Date.now() }) {
+    processFrame({ rms, peak, highRatio = 1, now = Date.now() }) {
       const level = Math.max(0, Number(rms) || 0);
       const ratio = Math.max(0, Number(highRatio) || 0);
+      const hasPeak = peak !== undefined && peak !== null;
+      const peakLevel = hasPeak ? Math.max(0, Number(peak) || 0) : level;
+      const meetsAmplitude = hasPeak
+        ? level >= preset.minRms || peakLevel >= preset.minPeak
+        : level >= preset.minRms;
       const gapSinceLastFrame = lastFrameTs ? now - lastFrameTs : 0;
       const effectivePrevRms = gapSinceLastFrame > 80 ? noiseFloor : prevRms;
 
       const isCoolingDown = now < cooldownUntil;
       const isSharpSpike =
         !isCoolingDown &&
-        level >= preset.minRms &&
+        meetsAmplitude &&
         level >= Math.max(0.01, noiseFloor) * preset.spikeRatio &&
         level >= effectivePrevRms * preset.onsetRatio &&
         ratio >= preset.minHighRatio;
 
-      // Adapt ambient noise floor gently only on non-spike frames
+      // Adapt ambient noise floor gently only on non-spike frames, capping transient bursts
+      // so a single loud desk bump or cough cannot deafen the detector
       if (!isSharpSpike) {
-        noiseFloor = Math.max(0.004, Math.min(0.18, noiseFloor * 0.94 + level * 0.06));
+        const clampedSample = Math.min(level, Math.max(0.02, noiseFloor * 2));
+        noiseFloor = Math.max(0.004, Math.min(0.18, noiseFloor * 0.94 + clampedSample * 0.06));
       }
       prevRms = level;
       lastFrameTs = now;
@@ -130,24 +137,39 @@ export function createClapClassifier({
   };
 }
 
-export function createClapDetector({ store, onDoubleClap = () => {}, onStatusChange = () => {} } = {}) {
+export function createClapDetector({
+  store,
+  onClap = () => {},
+  onDoubleClap = () => {},
+  onStatusChange = () => {},
+  getPreferredDeviceId = () => '',
+} = {}) {
   let stream = null;
   let audioCtx = null;
   let timer = null;
+  let restartTimer = null;
+  let visibilityHandler = null;
   let running = false;
+  let shouldRun = false;
+  let lastResumeAttempt = 0;
   let sensitivity = 'medium';
   let manualPauseUntil = 0;
 
   const classifier = createClapClassifier({
     sensitivity,
+    onClap: (info) => onClap(info),
     onDoubleClap: (info) => onDoubleClap(info),
   });
 
-  function stop() {
+  function clearMedia() {
     running = false;
     if (timer !== null) {
       clearInterval(timer);
       timer = null;
+    }
+    if (visibilityHandler && typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', visibilityHandler);
+      visibilityHandler = null;
     }
     if (audioCtx) {
       try {
@@ -166,6 +188,15 @@ export function createClapDetector({ store, onDoubleClap = () => {}, onStatusCha
       stream = null;
     }
     classifier.reset();
+  }
+
+  function stop() {
+    shouldRun = false;
+    if (restartTimer !== null) {
+      clearTimeout(restartTimer);
+      restartTimer = null;
+    }
+    clearMedia();
     onStatusChange('stopped');
   }
 
@@ -175,27 +206,56 @@ export function createClapDetector({ store, onDoubleClap = () => {}, onStatusCha
       noiseSuppression: false,
       autoGainControl: false,
     };
-    let preferredId = '';
+    const savedId = String(getPreferredDeviceId?.() || '').trim();
+    let all = [];
     try {
       if (navigator?.mediaDevices?.enumerateDevices) {
-        const all = await navigator.mediaDevices.enumerateDevices();
-        preferredId = pickBackgroundMic(all);
+        all = await navigator.mediaDevices.enumerateDevices();
       }
     } catch {
-      preferredId = '';
+      all = [];
     }
 
-    if (preferredId) {
+    const inputs = all.filter((d) => d && d.kind === 'audioinput' && d.deviceId);
+    const nonBtInputs = inputs.filter((d) => !/bluetooth|hands-free|headset/i.test(String(d.label || '')));
+    const btInputs = inputs.filter((d) => /bluetooth|hands-free|headset/i.test(String(d.label || '')));
+
+    const attemptedIds = new Set();
+    const tryDevice = async (deviceId) => {
+      if (!deviceId || attemptedIds.has(deviceId)) return null;
+      attemptedIds.add(deviceId);
       try {
         return await navigator.mediaDevices.getUserMedia({
-          audio: { deviceId: { exact: preferredId }, ...baseConstraints },
+          audio: { deviceId: { exact: deviceId }, ...baseConstraints },
         });
       } catch {
-        // Fall through to default mic
+        return null;
       }
+    };
+
+    if (savedId) {
+      const savedStream = await tryDevice(savedId);
+      if (savedStream) return savedStream;
     }
 
-    return await navigator.mediaDevices.getUserMedia({ audio: baseConstraints });
+    const builtInId = pickBackgroundMic(all);
+    if (builtInId) {
+      const builtInStream = await tryDevice(builtInId);
+      if (builtInStream) return builtInStream;
+    }
+
+    try {
+      return await navigator.mediaDevices.getUserMedia({ audio: baseConstraints });
+    } catch {
+      // Fall through to enumerated devices
+    }
+
+    for (const dev of [...nonBtInputs, ...btInputs]) {
+      const devStream = await tryDevice(dev.deviceId);
+      if (devStream) return devStream;
+    }
+
+    return await navigator.mediaDevices.getUserMedia({ audio: true });
   }
 
   async function start({ sensitivity: nextSens } = {}) {
@@ -203,6 +263,7 @@ export function createClapDetector({ store, onDoubleClap = () => {}, onStatusCha
       sensitivity = nextSens;
       classifier.setSensitivity(sensitivity);
     }
+    shouldRun = true;
     if (running) return true;
     if (!navigator?.mediaDevices?.getUserMedia) {
       onStatusChange('unavailable');
@@ -217,6 +278,11 @@ export function createClapDetector({ store, onDoubleClap = () => {}, onStatusCha
 
     try {
       stream = await openBackgroundStream();
+      if (!shouldRun) {
+        clearMedia();
+        return false;
+      }
+
       audioCtx = new AudioCtx();
       if (audioCtx.state === 'suspended') {
         await audioCtx.resume().catch(() => {});
@@ -224,9 +290,14 @@ export function createClapDetector({ store, onDoubleClap = () => {}, onStatusCha
 
       const source = audioCtx.createMediaStreamSource(stream);
       const analyser = audioCtx.createAnalyser();
-      analyser.fftSize = 512;
-      analyser.smoothingTimeConstant = 0.2;
+      // Overlapping 2048-sample window (~42.6 ms at 48 kHz) polled every 20 ms prevents blind gaps
+      analyser.fftSize = 2048;
+      analyser.smoothingTimeConstant = 0.15;
+      const silentGain = audioCtx.createGain();
+      silentGain.gain.value = 0;
       source.connect(analyser);
+      analyser.connect(silentGain);
+      silentGain.connect(audioCtx.destination);
 
       const timeData = new Uint8Array(analyser.fftSize);
       const freqData = new Uint8Array(analyser.frequencyBinCount);
@@ -236,12 +307,37 @@ export function createClapDetector({ store, onDoubleClap = () => {}, onStatusCha
       const highStart = Math.max(lowEnd + 1, Math.floor(1000 / hzPerBin));
       const highEnd = Math.min(freqData.length - 1, Math.ceil(5500 / hzPerBin));
 
+      stream.getTracks().forEach((track) => {
+        track.addEventListener('ended', () => {
+          if (!shouldRun || !running) return;
+          clearMedia();
+          if (restartTimer !== null) clearTimeout(restartTimer);
+          restartTimer = setTimeout(() => {
+            restartTimer = null;
+            if (shouldRun) start({ sensitivity });
+          }, 1500);
+        });
+      });
+
+      if (typeof document !== 'undefined') {
+        visibilityHandler = () => {
+          if (audioCtx && audioCtx.state === 'suspended') {
+            audioCtx.resume().catch(() => {});
+          }
+        };
+        document.addEventListener('visibilitychange', visibilityHandler);
+      }
+
       running = true;
       onStatusChange('active');
 
       timer = setInterval(() => {
-        if (!running) return;
+        if (!running || !audioCtx) return;
         const now = Date.now();
+        if (audioCtx.state === 'suspended' && now - lastResumeAttempt > 1000) {
+          lastResumeAttempt = now;
+          audioCtx.resume().catch(() => {});
+        }
         const st = store?.getState?.();
         if (now < manualPauseUntil || st?.isListening || st?.isSpeaking) {
           return;
@@ -249,8 +345,11 @@ export function createClapDetector({ store, onDoubleClap = () => {}, onStatusCha
 
         analyser.getByteTimeDomainData(timeData);
         let sumSq = 0;
+        let peak = 0;
         for (let i = 0; i < timeData.length; i++) {
           const norm = (timeData[i] - 128) / 128;
+          const abs = norm < 0 ? -norm : norm;
+          if (abs > peak) peak = abs;
           sumSq += norm * norm;
         }
         const rms = Math.sqrt(sumSq / timeData.length);
@@ -272,12 +371,12 @@ export function createClapDetector({ store, onDoubleClap = () => {}, onStatusCha
         const highAvg = highCount ? highSum / highCount : 0;
         const highRatio = highAvg / Math.max(1, lowAvg);
 
-        classifier.processFrame({ rms, highRatio, now });
-      }, 25);
+        classifier.processFrame({ rms, peak, highRatio, now });
+      }, 20);
 
       return true;
     } catch {
-      stop();
+      clearMedia();
       onStatusChange('error');
       return false;
     }

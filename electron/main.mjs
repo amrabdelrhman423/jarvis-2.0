@@ -33,6 +33,12 @@ const PTT_HOTKEY = 'CommandOrControl+Alt+Space';
 const isSmokeTest = process.argv.includes('--smoke-test');
 const startHidden = process.argv.includes('--hidden');
 
+// Keep Web Audio capture & timers running reliably while window is hidden in tray
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+app.commandLine.appendSwitch('disable-renderer-backgrounding');
+app.commandLine.appendSwitch('disable-background-timer-throttling');
+app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
+
 let mainWindow = null;
 let server = null;
 let tray = null;
@@ -192,6 +198,7 @@ function registerIpcHandlers() {
     if (!mainWindow || mainWindow.isDestroyed()) return { ok: false };
     if (mainWindow.isMinimized()) mainWindow.restore();
     mainWindow.show();
+    if (typeof mainWindow.moveTop === 'function') mainWindow.moveTop();
     if (IS_MAC) {
       try {
         app.focus({ steal: true });
@@ -200,10 +207,14 @@ function registerIpcHandlers() {
       }
       mainWindow.focus();
     } else {
-      // Briefly assert alwaysOnTop so Windows brings the app to foreground reliably
-      mainWindow.setAlwaysOnTop(true);
+      // Hold alwaysOnTop briefly so Windows reliably brings the hidden window to the front
+      mainWindow.setAlwaysOnTop(true, 'screen-saver');
       mainWindow.focus();
-      mainWindow.setAlwaysOnTop(false);
+      setTimeout(() => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.setAlwaysOnTop(false);
+        }
+      }, 180);
     }
     return { ok: true };
   });
