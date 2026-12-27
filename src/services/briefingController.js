@@ -1,4 +1,4 @@
-import { BRIEFING_STEPS } from '../data/mockTelemetry.js';
+import { buildLiveBriefingSteps } from '../data/mockTelemetry.js';
 
 function defaultWait(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -27,12 +27,14 @@ export function createBriefingController({ store, voice, sfx, waitFn = defaultWa
       sfx.playWake();
     }
 
-    for (let i = 0; i < BRIEFING_STEPS.length; i++) {
-      if (runId !== activeRunId) return false;
-      const step = BRIEFING_STEPS[i];
+    const steps = buildLiveBriefingSteps(store.getState().telemetry);
 
-      if (step.triggerAlert) {
-        store.triggerDeployFailure(step.speech);
+    for (let i = 0; i < steps.length; i++) {
+      if (runId !== activeRunId) return false;
+      const step = steps[i];
+
+      if (step.triggerAlert && step.alert) {
+        store.activateRealAlert(step.alert);
         if (sfx && typeof sfx.playAlert === 'function') {
           sfx.playAlert();
         }

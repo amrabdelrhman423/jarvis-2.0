@@ -24,33 +24,40 @@ test('store initializes in standby and transitions cleanly to active and back', 
   assert.equal(calls, prevCalls);
 });
 
-test('triggerDeployFailure sets amber theme, marks deploy-worker failed, and sets pending rollback', () => {
+test('updateWorkspaceTelemetry detects real high alert and dismissAlert suppresses re-trigger', () => {
   const store = createJarvisStore();
-  store.triggerDeployFailure();
-  const st = store.getState();
+  const diskAlert = {
+    id: 'disk:c:\\',
+    severity: 'high',
+    title: 'Drive C:\\ is 86% full',
+    detail: '46.3 GB free of 321.1 GB',
+    metric: '86% FULL',
+    sublabel: 'DRIVE C:\\ · 46.3 GB FREE',
+    agentPrompt: 'Analyze C:\\ disk usage',
+  };
 
-  assert.equal(st.mode, 'active');
-  assert.equal(st.scene, 'alert');
-  assert.equal(st.theme, 'alert');
-  assert.equal(st.metric, 'FAILED');
-  assert.equal(st.pendingAction?.id, 'rollback');
-  const worker = st.telemetry.services.find((s) => s.name === 'deploy-worker');
-  assert.equal(worker.status, 'failed');
-  assert.equal(st.telemetry.logs.at(-1).level, 'alert');
-});
+  store.updateWorkspaceTelemetry({
+    compute: { cpu: 24, mem: 62, gpu: 5, gpuTemp: 58, batteryPct: 100 },
+    disks: [{ drive: 'C:\\', usedPct: 86, freeGB: 46.3, totalGB: 321.1 }],
+    alerts: [diskAlert],
+  });
 
-test('executeRollback restores emerald theme, online service, and clears pending action', () => {
-  const store = createJarvisStore();
-  store.triggerDeployFailure();
-  store.executeRollback();
-  const st = store.getState();
+  assert.equal(store.getState().activeAlert?.id, 'disk:c:\\');
+  assert.equal(store.getState().pendingAction?.id, 'inspect-alert');
 
-  assert.equal(st.theme, 'normal');
-  assert.equal(st.scene, 'servers');
-  assert.equal(st.pendingAction, null);
-  const worker = st.telemetry.services.find((s) => s.name === 'deploy-worker');
-  assert.equal(worker.status, 'online');
-  assert.equal(st.telemetry.logs.at(-1).tag, 'ROLLBACK');
+  store.activateRealAlert(diskAlert);
+  assert.equal(store.getState().theme, 'alert');
+  assert.equal(store.getState().scene, 'alert');
+  assert.equal(store.getState().metric, '86% FULL');
+
+  store.dismissAlert();
+  assert.equal(store.getState().theme, 'normal');
+  assert.equal(store.getState().activeAlert, null);
+  assert.equal(store.getState().pendingAction, null);
+
+  // Subsequent poll with same dismissed alert should NOT re-activate it
+  store.updateWorkspaceTelemetry({ alerts: [diskAlert] });
+  assert.equal(store.getState().activeAlert, null);
 });
 
 test('addLog caps ring buffer at 40 entries', () => {

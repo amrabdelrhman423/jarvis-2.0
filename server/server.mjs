@@ -1,13 +1,32 @@
 import http from 'node:http';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DEFAULT_GEMINI_MODELS, parseJarvisResponse } from '../src/services/aiBrain.js';
+import { getFastMetrics, getWorkspaceTelemetry } from './telemetry.mjs';
+import { createTaskStore } from './taskStore.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '..');
+
+let runtimeOptions = {
+  taskFilePath: path.join(ROOT_DIR, '.jarvis-tasks.json'),
+  getWorkspaceRoots: () => ['D:\\'],
+};
+
+export function setRuntimeOptions(opts = {}) {
+  if (typeof opts.taskFilePath === 'string' && opts.taskFilePath.trim()) {
+    runtimeOptions.taskFilePath = opts.taskFilePath.trim();
+  }
+  if (typeof opts.getWorkspaceRoots === 'function') {
+    runtimeOptions.getWorkspaceRoots = opts.getWorkspaceRoots;
+  }
+}
+
+export function getTaskStore() {
+  return createTaskStore(runtimeOptions.taskFilePath);
+}
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -43,39 +62,6 @@ export function loadDotEnv(baseDir = ROOT_DIR) {
   } catch {
     // Ignore .env parse errors
   }
-}
-
-function getCpuSnapshot() {
-  const cpus = os.cpus();
-  let idle = 0;
-  let total = 0;
-  for (const cpu of cpus) {
-    idle += cpu.times.idle;
-    total += cpu.times.user + cpu.times.nice + cpu.times.sys + cpu.times.idle + cpu.times.irq;
-  }
-  return { idle, total };
-}
-
-let prevCpu = getCpuSnapshot();
-
-function readMetrics() {
-  const cur = getCpuSnapshot();
-  const totalDiff = cur.total - prevCpu.total;
-  const idleDiff = cur.idle - prevCpu.idle;
-  prevCpu = cur;
-  const cpuPct = totalDiff > 0 ? Math.round(((totalDiff - idleDiff) / totalDiff) * 100) : 12;
-  const totalMem = os.totalmem();
-  const freeMem = os.freemem();
-  const memPct = totalMem > 0 ? Math.round(((totalMem - freeMem) / totalMem) * 100) : 0;
-
-  return {
-    cpu: Math.max(1, Math.min(100, cpuPct)),
-    mem: Math.max(1, Math.min(100, memPct)),
-    uptime: Math.floor(os.uptime()),
-    hostname: os.hostname(),
-    platform: `${os.platform()}/${os.arch()}`,
-    cores: os.cpus().length,
-  };
 }
 
 function sendJson(res, statusCode, data) {
@@ -384,21 +370,88 @@ function serveStaticFile(reqUrl, res, method = 'GET') {
   });
 }
 
+async function handleTasksRoute(req, res, method, pathname) {
+  const store = getTaskStore();
+  const taskIdMatch = pathname.match(/^\/api\/tasks\/([^/]+)$/);
+  const taskId = taskIdMatch ? decodeURIComponent(taskIdMatch[1]) : null;
+
+  if (method === 'GET' && pathname === '/api/tasks') {
+    sendJson(res, 200, { ok: true, tasks: store.listTasks() });
+    return;
+  }
+
+  if (method === 'POST' && pathname === '/api/tasks') {
+    try {
+      const body = await readBodyJson(req);
+      const { task, tasks } = store.addTask({ title: body.title, time: body.time });
+      sendJson(res, 201, { ok: true, task, tasks });
+    } catch (err) {
+      sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+    return;
+  }
+
+  if (method === 'PATCH' && taskId) {
+    try {
+      const body = await readBodyJson(req);
+      const done = typeof body.done === 'boolean' ? body.done : undefined;
+      const result = store.toggleTask(taskId, done);
+      if (!result.found) {
+        sendJson(res, 404, { ok: false, error: 'Task not found' });
+        return;
+      }
+      sendJson(res, 200, { ok: true, task: result.task, tasks: result.tasks });
+    } catch (err) {
+      sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+    return;
+  }
+
+  if (method === 'DELETE' && taskId) {
+    const result = store.deleteTask(taskId);
+    if (!result.removed) {
+      sendJson(res, 404, { ok: false, error: 'Task not found' });
+      return;
+    }
+    sendJson(res, 200, { ok: true, tasks: result.tasks });
+    return;
+  }
+
+  sendJson(res, 405, { ok: false, error: 'Method Not Allowed' });
+}
+
 export function createAppServer() {
   return http.createServer((req, res) => {
     const method = req.method || 'GET';
     const rawUrl = req.url || '/';
-    let pathname = '/';
+    let parsedUrl;
     try {
-      pathname = new URL(rawUrl, 'http://localhost').pathname;
+      parsedUrl = new URL(rawUrl, 'http://localhost');
     } catch {
       res.writeHead(400);
       res.end('Bad Request');
       return;
     }
+    const pathname = parsedUrl.pathname;
 
     if (method === 'GET' && pathname === '/api/metrics') {
-      sendJson(res, 200, readMetrics());
+      getFastMetrics()
+        .then((metrics) => sendJson(res, 200, metrics))
+        .catch((err) => sendJson(res, 500, { ok: false, error: String(err?.message || err) }));
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/api/workspace-telemetry') {
+      const force = parsedUrl.searchParams.get('force') === '1';
+      const roots = runtimeOptions.getWorkspaceRoots?.() || ['D:\\'];
+      getWorkspaceTelemetry({ roots, force })
+        .then((data) => sendJson(res, 200, data))
+        .catch((err) => sendJson(res, 500, { ok: false, error: String(err?.message || err) }));
+      return;
+    }
+
+    if (pathname === '/api/tasks' || pathname.startsWith('/api/tasks/')) {
+      handleTasksRoute(req, res, method, pathname);
       return;
     }
 

@@ -198,6 +198,8 @@ export function createDevTools({
   openUrlFn = null,
   getAbortSignal = () => undefined,
   getActiveCwd = () => workspace?.roots?.[0] || process.cwd(),
+  taskStore = null,
+  onTasksChanged = () => {},
 } = {}) {
   const resolveTarget = (p, opts) => {
     const raw = String(p || '').trim();
@@ -561,7 +563,45 @@ export function createDevTools({
     },
   });
 
-  return [
+  const listTasksTool = new FunctionTool({
+    name: 'list_tasks',
+    description: "Lists the user's persisted Today's Tasks shown in the Jarvis 3D HUD.",
+    parameters: z.object({}),
+    execute: async () => {
+      if (!taskStore) return { tasks: [], note: 'Task store not configured' };
+      return { tasks: taskStore.listTasks() };
+    },
+  });
+
+  const manageTaskTool = new FunctionTool({
+    name: 'manage_task',
+    description: "Adds, toggles done/open, or deletes a task in the user's Today's Tasks list on the Jarvis 3D HUD.",
+    parameters: z.object({
+      action: z.enum(['add', 'toggle', 'delete']).describe('Operation to perform on the task list.'),
+      title: z.string().optional().describe('Task title (required for add).'),
+      time: z.string().optional().describe('Optional time label like "16:00".'),
+      id: z.string().optional().describe('Task id (required for toggle or delete).'),
+      done: z.boolean().optional().describe('Optional explicit done state for toggle.'),
+    }),
+    execute: async ({ action, title, time, id, done }) => {
+      if (!taskStore) return { ok: false, error: 'Task store not configured' };
+      if (action === 'add') {
+        const res = taskStore.addTask({ title, time });
+        onTasksChanged();
+        return { ok: true, task: res.task, tasks: res.tasks };
+      }
+      if (action === 'toggle') {
+        const res = taskStore.toggleTask(id, done);
+        if (res.found) onTasksChanged();
+        return { ok: res.found, task: res.task || null, tasks: res.tasks };
+      }
+      const res = taskStore.deleteTask(id);
+      if (res.removed) onTasksChanged();
+      return { ok: res.removed, tasks: res.tasks };
+    },
+  });
+
+  const baseTools = [
     detectEnvTool,
     runTerminalTool,
     listDirTool,
@@ -579,4 +619,5 @@ export function createDevTools({
     openUrlTool,
     setHudSceneTool,
   ];
+  return taskStore ? [...baseTools, listTasksTool, manageTaskTool] : baseTools;
 }

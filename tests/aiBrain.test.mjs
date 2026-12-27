@@ -23,25 +23,39 @@ test('parseJarvisResponse parses raw JSON, fenced JSON, invalid scene, and plain
   assert.equal(plain.speech, 'Everything is operating smoothly.');
 });
 
-test('runBuiltinEngine matches intents and respects pending rollback alert', () => {
+test('runBuiltinEngine matches real PC and developer intents', () => {
   const store = createJarvisStore();
+  store.updateWorkspaceTelemetry({
+    compute: { cpu: 27, mem: 58, gpu: 6, gpuTemp: 59, batteryPct: 92 },
+    disks: [{ drive: 'C:\\', usedPct: 86, freeGB: 46.3, totalGB: 321.1 }],
+    topApps: [{ name: 'chrome', memMB: 1200, count: 4 }],
+    ports: [{ port: 8080, processName: 'node' }],
+    services: [{ name: 'ollama-local', status: 'online', latencyMs: 12 }],
+    gitRepos: [{ name: 'jarvis-2.0', path: 'D:\\jarvis-2.0', dirtyCount: 2 }],
+    network: { latencyMs: 32, online: true, netMbps: 4.5 },
+    alerts: [
+      {
+        id: 'disk:c:\\',
+        severity: 'high',
+        title: 'Drive C:\\ is 86% full',
+        detail: '46.3 GB free',
+        metric: '86% FULL',
+        sublabel: 'DRIVE C:\\',
+      },
+    ],
+  });
+  store.setTasks([{ id: 't1', title: 'Review PR', time: '15:00', done: false }]);
   const baseState = store.getState();
 
   assert.equal(runBuiltinEngine('give me an update', baseState).command, 'briefing');
-  assert.equal(runBuiltinEngine('how is revenue today', baseState).scene, 'revenue');
-  assert.equal(runBuiltinEngine('show me visitors on the globe', baseState).scene, 'globe');
-  assert.equal(runBuiltinEngine('check server latency and CPU', baseState).scene, 'servers');
-  assert.equal(runBuiltinEngine('what is on my schedule today', baseState).scene, 'orb');
+  assert.equal(runBuiltinEngine('how full is my C: disk', baseState).scene, 'alert');
+  assert.equal(runBuiltinEngine('what apps are using RAM', baseState).scene, 'revenue');
+  assert.equal(runBuiltinEngine('check git repos', baseState).scene, 'globe');
+  assert.equal(runBuiltinEngine('check network ports', baseState).scene, 'globe');
+  assert.equal(runBuiltinEngine('check CPU and GPU temp', baseState).scene, 'revenue');
+  assert.equal(runBuiltinEngine('is ollama service running', baseState).scene, 'servers');
+  assert.equal(runBuiltinEngine('what are my tasks today', baseState).scene, 'orb');
   assert.equal(runBuiltinEngine('go to standby', baseState).command, 'standby');
-
-  const alertReply = runBuiltinEngine('simulate a deploy failure', baseState);
-  assert.equal(alertReply.scene, 'alert');
-  assert.equal(alertReply.command, 'triggerAlert');
-
-  store.triggerDeployFailure();
-  const rollbackReply = runBuiltinEngine('yes roll it back', store.getState());
-  assert.equal(rollbackReply.command, 'rollback');
-  assert.equal(rollbackReply.scene, 'servers');
 });
 
 test('askJarvis retries fallback Gemini model on HTTP 404', async () => {

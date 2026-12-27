@@ -1,120 +1,155 @@
 /**
- * Mock telemetry and choreographed Jarvis 2.0 briefing sequence.
- * Mirrors the exact HUD figures and 5-step update flow from the Jarvis 2.0 demo.
+ * Clean real-PC telemetry defaults and dynamic briefing builder for Jarvis 2.0.
+ * Zero hardcoded SaaS/business figures — all data comes live from the local Windows PC.
  */
 
 export const INITIAL_TELEMETRY = {
-  revenue: {
-    today: 482310,
-    currency: '₹',
-    deltaPct: 12,
-    mrr: '₹18.4L',
-    orders: 1142,
-    avgTicket: '₹422',
-    hourlyBars: [18, 24, 31, 28, 42, 55, 49, 63, 74, 81, 88, 96],
-  },
-  visitors: {
-    online: 1284,
-    peakCity: 'Mumbai',
-    regions: [
-      { name: 'Mumbai', pct: 46, count: 591 },
-      { name: 'Bengaluru', pct: 19, count: 244 },
-      { name: 'Delhi', pct: 14, count: 180 },
-      { name: 'London', pct: 11, count: 141 },
-      { name: 'New York', pct: 10, count: 128 },
-    ],
-  },
-  services: [
-    { name: 'api-gateway', latencyMs: 18, status: 'online', uptime: '99.98%' },
-    { name: 'auth-core', latencyMs: 24, status: 'online', uptime: '99.99%' },
-    { name: 'billing-sync', latencyMs: 38, status: 'online', uptime: '99.95%' },
-    { name: 'edge-cdn', latencyMs: 14, status: 'online', uptime: '100.0%' },
-    { name: 'realtime-ws', latencyMs: 42, status: 'online', uptime: '99.94%' },
-    { name: 'deploy-worker', latencyMs: 49, status: 'online', uptime: '99.82%' },
-  ],
   compute: {
-    cpu: 34,
-    mem: 61,
-    gpu: 28,
-    netMbps: 184,
-    source: 'simulated',
-    hostname: 'jarvis-node-01',
-    uptimeSec: 384920,
-    cpuHistory: [29, 32, 35, 31, 38, 42, 36, 33, 35, 39, 34, 34],
-    memHistory: [57, 58, 59, 60, 59, 61, 62, 61, 60, 61, 61, 61],
-    latencyMs: 42,
+    cpu: 0,
+    mem: 0,
+    memUsedGB: 0,
+    memTotalGB: 0,
+    gpu: null,
+    gpuName: null,
+    gpuTemp: null,
+    vramUsedMB: null,
+    vramTotalMB: null,
+    batteryPct: null,
+    batteryPlugged: null,
+    netMbps: 0,
+    netAdapter: '',
+    source: 'connecting',
+    hostname: 'local-pc',
+    cores: 0,
+    uptimeSec: 0,
+    cpuHistory: [8, 10, 12, 10, 14, 12, 11, 13, 12, 11, 10, 12],
+    memHistory: [40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40],
   },
-  schedule: [
-    { time: '10:00', title: 'Standup sync', status: 'DONE' },
-    { time: '11:30', title: 'Design review', status: 'NOW' },
-    { time: '14:00', title: 'Deploy pipeline audit', status: 'NEXT' },
-    { time: '16:30', title: 'Investor update', status: 'LATER' },
-  ],
+  disks: [],
+  topApps: [],
+  ports: [],
+  services: [],
+  gitRepos: [],
+  tasks: [],
+  alerts: [],
+  network: {
+    latencyMs: null,
+    online: true,
+    netMbps: 0,
+    adapter: '',
+  },
   logs: [
-    { time: '09:41:02', tag: 'CORE_INIT', message: 'Holographic projector online', level: 'ok' },
-    { time: '09:41:08', tag: 'TELEMETRY', message: 'Telemetry stream synchronized', level: 'ok' },
-    { time: '09:41:14', tag: 'NET_LINK', message: 'Edge mesh steady at 42 ms', level: 'ok' },
-    { time: '09:41:19', tag: 'AUDIO_BUS', message: 'Web Speech & SFX channels armed', level: 'info' },
-    { time: '09:41:24', tag: 'AI_BRAIN', message: 'Zero-billing engine standing by', level: 'ok' },
+    { time: '00:00:00', tag: 'CORE_INIT', message: 'Jarvis 2.0 real PC telemetry bridge armed', level: 'ok' },
   ],
 };
 
-export const BRIEFING_STEPS = [
-  {
-    scene: 'orb',
-    theme: 'normal',
-    metric: 'ONLINE',
-    sublabel: 'ALL SUBSYSTEMS READY',
-    speech: 'Good morning, boss.',
-    durationMs: 2200,
-    logTag: 'BRIEFING',
-    logMessage: 'Morning briefing initiated',
-  },
-  {
-    scene: 'revenue',
-    theme: 'normal',
-    metric: '₹4,82,310',
-    sublabel: '+12% SINCE MIDNIGHT',
-    speech: 'Revenue is up 12 percent since midnight.',
-    durationMs: 3400,
-    logTag: 'REVENUE',
-    logMessage: 'Revenue today ₹4,82,310 (+12%)',
-  },
-  {
-    scene: 'globe',
-    theme: 'normal',
-    metric: '1,284',
-    sublabel: 'VISITORS NOW · MUMBAI PEAK',
-    speech: '1,284 people are online. Most of them are in Mumbai.',
-    durationMs: 4000,
-    logTag: 'VISITORS',
-    logMessage: '1,284 live visitors · peak Mumbai (46%)',
-  },
-  {
-    scene: 'servers',
-    theme: 'normal',
-    metric: '42 ms',
-    sublabel: 'CLUSTER LATENCY · STEADY',
-    speech: 'Servers are steady, at 42 milliseconds.',
-    durationMs: 3200,
-    logTag: 'SERVERS',
-    logMessage: 'Cluster latency steady at 42 ms',
-  },
-  {
-    scene: 'alert',
-    theme: 'alert',
-    metric: 'FAILED',
-    sublabel: 'DEPLOY-WORKER · BUILD #842',
-    speech: 'But one deploy failed overnight. Shall I roll it back?',
-    durationMs: 4000,
-    triggerAlert: true,
-  },
-];
+export function buildLiveBriefingSteps(telemetry = INITIAL_TELEMETRY) {
+  const c = telemetry?.compute || {};
+  const disks = Array.isArray(telemetry?.disks) ? telemetry.disks : [];
+  const repos = Array.isArray(telemetry?.gitRepos) ? telemetry.gitRepos : [];
+  const services = Array.isArray(telemetry?.services) ? telemetry.services : [];
+  const ports = Array.isArray(telemetry?.ports) ? telemetry.ports : [];
+  const alerts = Array.isArray(telemetry?.alerts) ? telemetry.alerts : [];
+  const net = telemetry?.network || {};
 
-export function formatINR(amount) {
-  const value = Math.round(Number(amount) || 0);
-  return '₹' + value.toLocaleString('en-IN');
+  const gpuPart =
+    typeof c.gpu === 'number'
+      ? ` GPU is at ${c.gpu}%${typeof c.gpuTemp === 'number' ? ` and ${c.gpuTemp}°C` : ''}.`
+      : '';
+  const batPart =
+    typeof c.batteryPct === 'number'
+      ? ` Battery is ${c.batteryPct}%${c.batteryPlugged ? ', plugged in' : ''}.`
+      : '';
+
+  const cDrive = disks.find((d) => /^C:/i.test(d.drive)) || disks[0];
+  const diskMetric = cDrive ? `${cDrive.usedPct}% USED` : 'READY';
+  const diskSub = cDrive ? `DRIVE ${cDrive.drive} · ${cDrive.freeGB} GB FREE` : 'SCANNING DRIVES';
+  const diskSpeech = cDrive
+    ? `Drive ${cDrive.drive.replace('\\', '')} is at ${cDrive.usedPct} percent with ${cDrive.freeGB} gigabytes free.`
+    : 'Storage telemetry is still loading.';
+
+  const dirtyRepos = repos.filter((r) => r.dirtyCount > 0);
+  const netMetric = typeof net.latencyMs === 'number' ? `${net.latencyMs} ms` : net.online ? 'ONLINE' : 'OFFLINE';
+  const netSub = `${ports.length} DEV PORTS · ${repos.length} GIT REPOS`;
+  const netSpeech = net.online
+    ? `Network latency is ${typeof net.latencyMs === 'number' ? `${net.latencyMs} milliseconds` : 'nominal'} with ${ports.length} active listening ports and ${repos.length} git repositories tracked, ${dirtyRepos.length} with uncommitted changes.`
+    : 'Your internet connectivity check is currently offline.';
+
+  const onlineSvcs = services.filter((s) => s.status === 'online').length;
+  const totalSvcs = services.length;
+  const svcMetric = totalSvcs ? `${onlineSvcs}/${totalSvcs}` : 'PROBING';
+  const svcSpeech = totalSvcs
+    ? `${onlineSvcs} of ${totalSvcs} local services are online right now.`
+    : 'Checking local services now.';
+
+  const topAlert = alerts.find((a) => a.severity === 'critical' || a.severity === 'high') || alerts[0] || null;
+
+  return [
+    {
+      scene: 'orb',
+      theme: 'normal',
+      metric: alerts.length ? `${alerts.length} ALERT${alerts.length > 1 ? 'S' : ''}` : 'ONLINE',
+      sublabel: `${String(c.hostname || 'LOCAL-PC').toUpperCase()}${typeof c.batteryPct === 'number' ? ` · BAT ${c.batteryPct}%` : ''}`,
+      speech: `Good to see you. ${c.hostname || 'Your PC'} is online.${batPart}`,
+      durationMs: 2600,
+      logTag: 'BRIEFING',
+      logMessage: 'Live PC briefing initiated',
+    },
+    {
+      scene: 'revenue',
+      theme: 'normal',
+      metric: `CPU ${c.cpu || 0}%`,
+      sublabel: `MEM ${c.mem || 0}%${typeof c.gpuTemp === 'number' ? ` · GPU ${c.gpuTemp}°C` : ''}`,
+      speech: `CPU is at ${c.cpu || 0} percent and memory is at ${c.mem || 0} percent.${gpuPart}`,
+      durationMs: 3400,
+      logTag: 'COMPUTE',
+      logMessage: `CPU ${c.cpu || 0}% · RAM ${c.mem || 0}%${typeof c.gpu === 'number' ? ` · GPU ${c.gpu}%` : ''}`,
+    },
+    {
+      scene: 'globe',
+      theme: 'normal',
+      metric: netMetric,
+      sublabel: netSub,
+      speech: `${diskSpeech} ${netSpeech}`,
+      durationMs: 4200,
+      logTag: 'NET_DISK',
+      logMessage: `${diskMetric} · ${netMetric} · ${repos.length} repos`,
+    },
+    {
+      scene: 'servers',
+      theme: 'normal',
+      metric: svcMetric,
+      sublabel: 'LOCAL SERVICES ONLINE',
+      speech: svcSpeech,
+      durationMs: 2800,
+      logTag: 'SERVICES',
+      logMessage: `${svcMetric} services online`,
+    },
+    topAlert
+      ? {
+          scene: 'alert',
+          theme: 'alert',
+          metric: topAlert.metric,
+          sublabel: topAlert.sublabel,
+          speech: `Heads up: ${topAlert.title}. ${topAlert.detail}. Want me to inspect it in Dev Agent?`,
+          durationMs: 4000,
+          triggerAlert: true,
+          alert: topAlert,
+        }
+      : {
+          scene: 'orb',
+          theme: 'normal',
+          metric: 'HEALTHY',
+          sublabel: 'NO ACTIVE SYSTEM ALERTS',
+          speech: 'All systems look healthy with no active alerts.',
+          durationMs: 2800,
+          logTag: 'HEALTH',
+          logMessage: 'No active system alerts',
+        },
+  ];
 }
+
+export const BRIEFING_STEPS = buildLiveBriefingSteps(INITIAL_TELEMETRY);
 
 export function cloneTelemetry(source = INITIAL_TELEMETRY) {
   return JSON.parse(JSON.stringify(source));

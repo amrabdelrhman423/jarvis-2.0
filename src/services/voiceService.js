@@ -2,6 +2,30 @@
  * Zero-cost browser Web Speech API wrapper (STT + TTS + simulated speech amplitude envelope).
  */
 
+export function orderAudioInputs(devices = [], preferredId = '') {
+  const seen = new Set();
+  const inputs = [];
+  for (const dev of Array.isArray(devices) ? devices : []) {
+    if (!dev || dev.kind !== 'audioinput' || !dev.deviceId) continue;
+    if (seen.has(dev.deviceId)) continue;
+    seen.add(dev.deviceId);
+    inputs.push({ deviceId: dev.deviceId, label: String(dev.label || '') });
+  }
+
+  const score = (d) => {
+    if (preferredId && d.deviceId === preferredId) return 0;
+    if (d.deviceId === 'default') return 1;
+    const isBtOrHandsFree = /bluetooth|hands-free|headset/i.test(d.label);
+    const isMicArray = /microphone array|digital microphone|internal|realtek/i.test(d.label);
+    if (d.deviceId !== 'communications' && isMicArray && !isBtOrHandsFree) return 2;
+    if (d.deviceId !== 'communications' && !isBtOrHandsFree) return 3;
+    if (d.deviceId !== 'communications') return 4;
+    return 5;
+  };
+
+  return inputs.sort((a, b) => score(a) - score(b));
+}
+
 export function createVoiceService(store) {
   const synth = typeof window !== 'undefined' && 'speechSynthesis' in window ? window.speechSynthesis : null;
   const SpeechRec =
@@ -172,7 +196,68 @@ export function createVoiceService(store) {
     });
   }
 
-  function startDesktopListening({ onResult, onError, onStateChange }) {
+  async function acquireMicStream(preferredDeviceId = '') {
+    const relaxedAudio = {
+      echoCancellation: false,
+      noiseSuppression: false,
+      autoGainControl: false,
+    };
+    const attempts = [];
+    if (preferredDeviceId) {
+      attempts.push({ audio: { deviceId: { exact: preferredDeviceId } } });
+      attempts.push({ audio: { deviceId: { exact: preferredDeviceId }, ...relaxedAudio } });
+    }
+    attempts.push({ audio: true });
+    attempts.push({ audio: relaxedAudio });
+
+    let lastErr = null;
+    for (const constraints of attempts) {
+      try {
+        return await navigator.mediaDevices.getUserMedia(constraints);
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+
+    // Fallback: enumerate all audioinput devices and try each in priority order
+    try {
+      const all = typeof navigator.mediaDevices.enumerateDevices === 'function'
+        ? await navigator.mediaDevices.enumerateDevices()
+        : [];
+      const candidates = orderAudioInputs(all, preferredDeviceId);
+      for (const dev of candidates) {
+        try {
+          return await navigator.mediaDevices.getUserMedia({ audio: { deviceId: { exact: dev.deviceId } } });
+        } catch (err) {
+          lastErr = err;
+        }
+        try {
+          return await navigator.mediaDevices.getUserMedia({
+            audio: { deviceId: { exact: dev.deviceId }, ...relaxedAudio },
+          });
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+    } catch (err) {
+      lastErr = lastErr || err;
+    }
+
+    const detail = lastErr?.message || lastErr?.name || 'No working microphone found';
+    throw new Error(`${detail}. Check Windows Sound Input (or Bluetooth headset) and try selecting a microphone in Settings.`);
+  }
+
+  async function listAudioInputs() {
+    if (!navigator?.mediaDevices?.enumerateDevices) return [];
+    try {
+      const all = await navigator.mediaDevices.enumerateDevices();
+      return orderAudioInputs(all, '');
+    } catch {
+      return [];
+    }
+  }
+
+  function startDesktopListening({ onResult, onError, onStateChange, preferredDeviceId = '' }) {
     if (!navigator?.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
       if (onError) onError('Microphone recording is unavailable in this desktop environment.');
       return false;
@@ -182,8 +267,7 @@ export function createVoiceService(store) {
     store.setListening(true);
     onStateChange?.('listening');
 
-    navigator.mediaDevices
-      .getUserMedia({ audio: true })
+    acquireMicStream(preferredDeviceId)
       .then((stream) => {
         // Guard against user stopping while permission prompt was open
         if (!store.getState().isListening) {
@@ -278,9 +362,9 @@ export function createVoiceService(store) {
     return true;
   }
 
-  function startListening({ onResult, onError, onStateChange }) {
+  function startListening({ onResult, onError, onStateChange, preferredDeviceId = '' }) {
     if (isDesktop) {
-      return startDesktopListening({ onResult, onError, onStateChange });
+      return startDesktopListening({ onResult, onError, onStateChange, preferredDeviceId });
     }
 
     if (!SpeechRec) {
@@ -340,12 +424,12 @@ export function createVoiceService(store) {
     store.setListening(false);
   }
 
-  function toggleListening({ onResult, onError, onStateChange }) {
+  function toggleListening({ onResult, onError, onStateChange, preferredDeviceId = '' }) {
     if (store.getState().isListening) {
       stopListening();
       return false;
     }
-    return startListening({ onResult, onError, onStateChange });
+    return startListening({ onResult, onError, onStateChange, preferredDeviceId });
   }
 
   return {
@@ -354,6 +438,7 @@ export function createVoiceService(store) {
     startListening,
     stopListening,
     toggleListening,
+    listAudioInputs,
     isSttSupported: isDesktop
       ? Boolean(typeof navigator !== 'undefined' && navigator?.mediaDevices?.getUserMedia && typeof MediaRecorder !== 'undefined')
       : Boolean(SpeechRec),

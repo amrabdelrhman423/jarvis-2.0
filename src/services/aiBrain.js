@@ -1,5 +1,3 @@
-import { formatINR } from '../data/mockTelemetry.js';
-
 export const VALID_SCENES = ['orb', 'revenue', 'globe', 'servers', 'alert'];
 export const DEFAULT_GEMINI_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3-flash-preview'];
 
@@ -85,16 +83,20 @@ export function parseJarvisResponse(rawText) {
 export function buildSystemPrompt(state) {
   const t = state?.telemetry || {};
   return [
-    'You are Jarvis 2.0, a concise, calm British holographic AI dashboard assistant.',
+    'You are Jarvis 2.0, a concise, calm holographic PC & developer assistant.',
     'Always respond ONLY with valid JSON matching this exact schema:',
     '{"speech":"1-2 short sentences","scene":"orb|revenue|globe|servers|alert","theme":"normal|alert","highlightMetric":"short KPI or null","sublabel":"short uppercase label or null","suggestedAction":"short action or null"}',
-    `Current live telemetry JSON: ${JSON.stringify({
-      revenue: t.revenue,
-      visitors: t.visitors,
+    'Scene meanings: orb=PC overview/tasks, revenue=CPU/RAM/GPU compute charts, globe=network/ports/git, servers=local services, alert=system warnings.',
+    `Current live PC telemetry JSON: ${JSON.stringify({
       compute: t.compute,
+      disks: t.disks,
+      topApps: (t.topApps || []).slice(0, 5),
+      ports: (t.ports || []).slice(0, 8),
       services: t.services,
-      schedule: t.schedule,
-      pendingAction: state?.pendingAction || null,
+      gitRepos: t.gitRepos,
+      tasks: (t.tasks || []).slice(0, 8),
+      alerts: t.alerts,
+      network: t.network,
     })}`,
   ].join('\n');
 }
@@ -102,28 +104,15 @@ export function buildSystemPrompt(state) {
 export function runBuiltinEngine(query, state) {
   const q = String(query || '').toLowerCase().trim();
   const telemetry = state?.telemetry || {};
-  const revenue = telemetry.revenue || { today: 482310, deltaPct: 12, mrr: '₹18.4L' };
-  const visitors = telemetry.visitors || { online: 1284, peakCity: 'Mumbai' };
-  const compute = telemetry.compute || { cpu: 34, mem: 61, latencyMs: 42 };
+  const compute = telemetry.compute || { cpu: 0, mem: 0 };
+  const disks = telemetry.disks || [];
+  const topApps = telemetry.topApps || [];
+  const ports = telemetry.ports || [];
   const services = telemetry.services || [];
-  const schedule = telemetry.schedule || [];
-  const hasPendingRollback = state?.pendingAction?.id === 'rollback';
-
-  // Handle affirmative rollback confirmation when deploy alert is active
-  if (
-    hasPendingRollback &&
-    /\b(roll\s?back|revert|yes|yep|sure|do it|fix it|confirm|restore)\b/.test(q)
-  ) {
-    return {
-      speech: 'Rolling back build #842 to build #841 now. All 6 services are back online at 42 milliseconds.',
-      scene: 'servers',
-      theme: 'normal',
-      highlightMetric: '42 ms',
-      sublabel: 'ROLLBACK COMPLETE · BUILD #841',
-      suggestedAction: null,
-      command: 'rollback',
-    };
-  }
+  const gitRepos = telemetry.gitRepos || [];
+  const tasks = telemetry.tasks || [];
+  const alerts = telemetry.alerts || [];
+  const network = telemetry.network || {};
 
   if (/\b(standby|sleep|minimize|close hud|hide panels|good night|reset)\b/.test(q)) {
     return {
@@ -139,100 +128,158 @@ export function runBuiltinEngine(query, state) {
 
   if (/\b(briefing|update|status report|morning|summary|overview|wake|hey jarvis|hello|hi)\b/.test(q)) {
     return {
-      speech: 'Good morning, boss. Launching your full holographic status briefing now.',
+      speech: 'Launching your live PC and developer briefing now.',
       scene: 'orb',
       theme: 'normal',
       highlightMetric: 'ONLINE',
-      sublabel: 'BRIEFING SEQUENCE',
+      sublabel: 'LIVE BRIEFING',
       suggestedAction: null,
       command: 'briefing',
     };
   }
 
-  if (/\b(revenue|sales|money|income|mrr|earning|orders|profit|rupee)\b/.test(q)) {
-    const formatted = formatINR(revenue.today);
-    return {
-      speech: `Revenue is ${formatted} today, up ${revenue.deltaPct} percent since midnight. Monthly recurring revenue sits at ${revenue.mrr}.`,
-      scene: 'revenue',
-      theme: 'normal',
-      highlightMetric: formatted,
-      sublabel: `+${revenue.deltaPct}% SINCE MIDNIGHT`,
-      suggestedAction: null,
-      command: null,
-    };
-  }
-
-  if (/\b(visitor|traffic|online|users|people|mumbai|globe|map|region|world|city)\b/.test(q)) {
-    const count = Number(visitors.online || 0).toLocaleString('en-US');
-    return {
-      speech: `${count} people are online right now. Most active traffic is coming from ${visitors.peakCity}.`,
-      scene: 'globe',
-      theme: 'normal',
-      highlightMetric: count,
-      sublabel: `VISITORS NOW · ${String(visitors.peakCity || 'MUMBAI').toUpperCase()} PEAK`,
-      suggestedAction: null,
-      command: null,
-    };
-  }
-
-  if (/\b(deploy|fail|error|alert|warning|incident|outage|broken|rollback|build)\b/.test(q)) {
-    const failed = services.find((s) => s.status === 'failed');
-    if (failed) {
+  if (/\b(disk|drive|storage|space|free|full|ssd|c:|d:)\b/.test(q)) {
+    const primary = disks.find((d) => /^C:/i.test(d.drive)) || disks[0];
+    if (primary) {
+      const warn = primary.usedPct >= 85;
       return {
-        speech: `Build #842 on ${failed.name} is currently in a failed state. Shall I roll it back to build #841?`,
-        scene: 'alert',
-        theme: 'alert',
-        highlightMetric: 'FAILED',
-        sublabel: 'DEPLOY-WORKER · BUILD #842',
-        suggestedAction: 'Roll Back Deploy',
+        speech: `Drive ${primary.drive} is ${primary.usedPct} percent full with ${primary.freeGB} gigabytes free out of ${primary.totalGB}.`,
+        scene: warn ? 'alert' : 'revenue',
+        theme: warn ? 'alert' : 'normal',
+        highlightMetric: `${primary.usedPct}% USED`,
+        sublabel: `DRIVE ${primary.drive} · ${primary.freeGB} GB FREE`,
+        suggestedAction: warn ? 'Inspect in Dev Agent' : null,
         command: null,
       };
     }
     return {
-      speech: 'Simulating overnight deploy failure on deploy-worker. Build #842 exited with code 1 — shall I roll it back?',
-      scene: 'alert',
-      theme: 'alert',
-      highlightMetric: 'FAILED',
-      sublabel: 'DEPLOY-WORKER · BUILD #842',
-      suggestedAction: 'Roll Back Deploy',
-      command: 'triggerAlert',
-    };
-  }
-
-  if (/\b(server|latency|cpu|ram|mem|memory|gpu|compute|health|service|cluster|ping)\b/.test(q)) {
-    const healthyCount = services.filter((s) => s.status === 'online').length;
-    const totalCount = services.length || 6;
-    return {
-      speech: `Servers are steady at ${compute.latencyMs} milliseconds. ${healthyCount} of ${totalCount} services are online with CPU at ${compute.cpu}% and memory at ${compute.mem}%.`,
-      scene: 'servers',
+      speech: 'Storage telemetry is still loading.',
+      scene: 'orb',
       theme: 'normal',
-      highlightMetric: `${compute.latencyMs} ms`,
-      sublabel: `CPU ${compute.cpu}% · MEM ${compute.mem}%`,
+      highlightMetric: 'PROBING',
+      sublabel: 'STORAGE',
       suggestedAction: null,
       command: null,
     };
   }
 
-  if (/\b(schedule|calendar|today|meeting|next|agenda|standup|review)\b/.test(q)) {
-    const nextItem = schedule.find((i) => i.status === 'NOW' || i.status === 'NEXT') || schedule[0];
-    const detail = nextItem ? `Your next priority is ${nextItem.title} at ${nextItem.time}.` : 'Your calendar is clear today.';
+  if (/\b(app|apps|process|processes|program|chrome|memory hog|using ram)\b/.test(q)) {
+    const top = topApps.slice(0, 3).map((a) => `${a.name} (${a.memMB} MB)`).join(', ');
     return {
-      speech: detail,
+      speech: top ? `Top memory apps are ${top}.` : 'Process telemetry is still loading.',
+      scene: 'revenue',
+      theme: 'normal',
+      highlightMetric: topApps[0] ? `${topApps[0].memMB} MB` : 'PROBING',
+      sublabel: topApps[0] ? `TOP APP · ${topApps[0].name.toUpperCase()}` : 'TOP PROCESSES',
+      suggestedAction: null,
+      command: null,
+    };
+  }
+
+  if (/\b(git|repo|repos|project|projects|branch|uncommitted|dirty|commit)\b/.test(q)) {
+    const dirty = gitRepos.filter((r) => r.dirtyCount > 0);
+    return {
+      speech: gitRepos.length
+        ? `Tracking ${gitRepos.length} git repositories. ${dirty.length} ${dirty.length === 1 ? 'has' : 'have'} uncommitted changes.`
+        : 'No git repositories found in your allowed folders yet.',
+      scene: 'globe',
+      theme: 'normal',
+      highlightMetric: `${gitRepos.length} REPOS`,
+      sublabel: `${dirty.length} WITH CHANGES`,
+      suggestedAction: null,
+      command: null,
+    };
+  }
+
+  if (/\b(port|ports|network|net|internet|wifi|ping|latency|listening)\b/.test(q)) {
+    const lat = typeof network.latencyMs === 'number' ? `${network.latencyMs} ms` : network.online ? 'ONLINE' : 'OFFLINE';
+    const samplePorts = ports.slice(0, 4).map((p) => `:${p.port}`).join(', ');
+    return {
+      speech: `Internet latency is ${lat} with ${ports.length} active listening ports${samplePorts ? ` including ${samplePorts}` : ''}.`,
+      scene: 'globe',
+      theme: network.online === false ? 'alert' : 'normal',
+      highlightMetric: lat,
+      sublabel: `NET ${compute.netMbps ?? 0} Mb/s · ${ports.length} PORTS`,
+      suggestedAction: null,
+      command: null,
+    };
+  }
+
+  if (/\b(alert|alerts|warning|error|issue|problem|health|fail)\b/.test(q)) {
+    const topAlert = alerts[0];
+    if (topAlert) {
+      return {
+        speech: `${topAlert.title}. ${topAlert.detail}. You can inspect it in Dev Agent.`,
+        scene: 'alert',
+        theme: 'alert',
+        highlightMetric: topAlert.metric,
+        sublabel: topAlert.sublabel,
+        suggestedAction: 'Inspect in Dev Agent',
+        command: null,
+      };
+    }
+    return {
+      speech: 'All monitored systems are healthy with no active alerts.',
       scene: 'orb',
       theme: 'normal',
-      highlightMetric: nextItem ? nextItem.time : 'CLEAR',
-      sublabel: nextItem ? nextItem.title.toUpperCase() : 'TODAY SCHEDULE',
+      highlightMetric: 'HEALTHY',
+      sublabel: 'NO ACTIVE ALERTS',
+      suggestedAction: null,
+      command: null,
+    };
+  }
+
+  if (/\b(cpu|ram|mem|memory|gpu|battery|compute|temp|temperature|hardware|pc)\b/.test(q)) {
+    const gpuStr = typeof compute.gpu === 'number' ? `, GPU at ${compute.gpu}% (${compute.gpuTemp ?? '?'}°C)` : '';
+    const batStr = typeof compute.batteryPct === 'number' ? `, battery ${compute.batteryPct}%` : '';
+    return {
+      speech: `CPU is at ${compute.cpu}% and memory is at ${compute.mem}%${gpuStr}${batStr}.`,
+      scene: 'revenue',
+      theme: 'normal',
+      highlightMetric: `CPU ${compute.cpu}%`,
+      sublabel: `MEM ${compute.mem}%${typeof compute.gpuTemp === 'number' ? ` · GPU ${compute.gpuTemp}°C` : ''}`,
+      suggestedAction: null,
+      command: null,
+    };
+  }
+
+  if (/\b(service|services|ollama|docker|server|servers|local)\b/.test(q)) {
+    const online = services.filter((s) => s.status === 'online').length;
+    return {
+      speech: services.length
+        ? `${online} of ${services.length} local services are online.`
+        : 'Local services status is still loading.',
+      scene: 'servers',
+      theme: 'normal',
+      highlightMetric: services.length ? `${online}/${services.length}` : 'PROBING',
+      sublabel: 'LOCAL SERVICES ONLINE',
+      suggestedAction: null,
+      command: null,
+    };
+  }
+
+  if (/\b(task|tasks|todo|schedule|today|agenda|reminder)\b/.test(q)) {
+    const open = tasks.filter((t) => !t.done);
+    const next = open[0];
+    return {
+      speech: next
+        ? `You have ${open.length} open task${open.length > 1 ? 's' : ''}. Next up is ${next.title}${next.time ? ` at ${next.time}` : ''}.`
+        : 'Your task list is clear for today.',
+      scene: 'orb',
+      theme: 'normal',
+      highlightMetric: `${open.length} OPEN`,
+      sublabel: next ? next.title.toUpperCase().slice(0, 24) : 'TASKS CLEAR',
       suggestedAction: null,
       command: null,
     };
   }
 
   return {
-    speech: 'Standing by, boss. Try asking for an update, revenue, visitors, servers, schedule, or simulate a deploy alert.',
+    speech: 'Standing by. Ask about CPU, GPU, drives, top apps, ports, git repos, local services, tasks, or alerts.',
     scene: 'orb',
     theme: 'normal',
     highlightMetric: 'READY',
-    sublabel: 'BUILT-IN ZERO-COST ENGINE',
+    sublabel: 'REAL PC TELEMETRY ENGINE',
     suggestedAction: null,
     command: null,
   };

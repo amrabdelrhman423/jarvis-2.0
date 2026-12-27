@@ -384,7 +384,7 @@ export function createHologramRenderer(canvas, store) {
     if (alpha <= 0.01) return;
     ctx.save();
     ctx.globalAlpha = alpha;
-    const bars = store.getState().telemetry.revenue.hourlyBars || [18, 24, 31, 28, 42, 55, 49, 63, 74, 81, 88, 96];
+    const bars = store.getState().telemetry.compute?.cpuHistory || [12, 14, 15, 13, 16, 14, 15, 13, 14, 15, 14, 15];
     const count = bars.length;
     const angleY = Math.sin(time * 0.32) * 0.22 + yawOffset * 0.8;
     const angleX = 0.24 + pitchOffset * 0.4;
@@ -613,9 +613,14 @@ export function createHologramRenderer(canvas, store) {
         ctx.fill();
         ctx.restore();
 
+        const stNet = store.getState().telemetry;
+        const label =
+          typeof stNet?.network?.latencyMs === 'number'
+            ? `NET · ${stNet.network.latencyMs}ms`
+            : String(stNet?.compute?.hostname || 'LOCAL-PC').toUpperCase();
         ctx.font = '600 10px ui-monospace, SFMono-Regular, Menlo, monospace';
         ctx.fillStyle = rgba(palette.bright, 0.95);
-        ctx.fillText('MUMBAI · 46%', s.x + 9, s.y + 3);
+        ctx.fillText(label, s.x + 9, s.y + 3);
       } else {
         ctx.fillStyle = rgba(palette.bright, 0.85);
         ctx.beginPath();
@@ -697,15 +702,20 @@ export function createHologramRenderer(canvas, store) {
       }
     }
 
-    // Floating holographic server rack pillars
+    // Floating holographic service/load pillars driven by real services & CPU
+    const svcs = store.getState().telemetry.services || [];
+    const cpuFactor = clamp((store.getState().telemetry.compute?.cpu || 15) / 100, 0.08, 1);
     const nodes = [-0.85, -0.42, 0, 0.42, 0.85];
     nodes.forEach((nx, i) => {
-      const h = 0.28 + Math.abs(Math.sin(time * 2.1 + i * 1.1)) * 0.38;
+      const svc = svcs[i];
+      const online = !svc || svc.status === 'online';
+      const baseH = online ? 0.24 + cpuFactor * 0.28 : 0.09;
+      const h = baseH + Math.abs(Math.sin(time * 2.1 + i * 1.1)) * (online ? 0.22 : 0.04);
       let pBot = rotateX(rotateY({ x: nx, y: 0.25, z: -0.75 }, rotY), rotX);
       let pTop = rotateX(rotateY({ x: nx, y: 0.25 + h, z: -0.75 }, rotY), rotX);
       const sb = project3D(pBot, cx, cy, fov, 4.0);
       const st = project3D(pTop, cx, cy, fov, 4.0);
-      ctx.strokeStyle = rgba(palette.bright, 0.78);
+      ctx.strokeStyle = rgba(online ? palette.bright : ALERT_RGB.primary, online ? 0.78 : 0.65);
       ctx.lineWidth = 4;
       ctx.beginPath();
       ctx.moveTo(sb.x, sb.y);

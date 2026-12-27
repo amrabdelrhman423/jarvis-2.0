@@ -16,14 +16,17 @@ export function createJarvisStore(initialOverrides = {}) {
     ? cloneTelemetry(initialOverrides.telemetry)
     : cloneTelemetry();
 
+  const dismissedAlertIds = new Set();
+
   const state = {
     mode: 'standby',
     scene: 'orb',
     theme: 'normal',
-    subtitle: 'Hey Jarvis, give me an update.',
+    subtitle: 'Hey Jarvis, give me a system briefing.',
     metric: 'ONLINE',
-    sublabel: 'STANDBY · CLICK CORE OR SPEAK',
+    sublabel: 'REAL PC TELEMETRY · STAND BY',
     briefingRunning: false,
+    activeAlert: null,
     pendingAction: null,
     isSpeaking: false,
     isListening: false,
@@ -67,15 +70,103 @@ export function createJarvisStore(initialOverrides = {}) {
     state.telemetry.logs = next.length > MAX_LOGS ? next.slice(next.length - MAX_LOGS) : next;
   }
 
-  function setServiceStatus(serviceName, status, latencyMs) {
-    state.telemetry.services = state.telemetry.services.map((svc) => {
-      if (svc.name !== serviceName) return svc;
+  function computeDefaultsForScene(scene) {
+    const t = state.telemetry;
+    const c = t.compute || {};
+    const svcs = Array.isArray(t.services) ? t.services : [];
+    const ports = Array.isArray(t.ports) ? t.ports : [];
+    const net = t.network || {};
+    const alerts = Array.isArray(t.alerts) ? t.alerts : [];
+
+    if (scene === 'orb') {
+      const bat = typeof c.batteryPct === 'number' ? ` · BAT ${c.batteryPct}%` : '';
       return {
-        ...svc,
-        status,
-        latencyMs: typeof latencyMs === 'number' ? latencyMs : svc.latencyMs,
+        metric: alerts.length ? `${alerts.length} ALERT${alerts.length > 1 ? 'S' : ''}` : 'ONLINE',
+        sublabel: `${String(c.hostname || 'LOCAL-PC').toUpperCase()}${bat}`,
       };
-    });
+    }
+    if (scene === 'revenue') {
+      const gpuPart = typeof c.gpuTemp === 'number' ? ` · GPU ${c.gpuTemp}°C` : '';
+      return {
+        metric: `CPU ${c.cpu ?? 0}%`,
+        sublabel: `MEM ${c.mem ?? 0}%${gpuPart}`,
+      };
+    }
+    if (scene === 'globe') {
+      const lat = typeof net.latencyMs === 'number' ? `${net.latencyMs} ms` : net.online ? 'ONLINE' : 'OFFLINE';
+      return {
+        metric: lat,
+        sublabel: `NET ${c.netMbps ?? 0} Mb/s · ${ports.length} PORTS`,
+      };
+    }
+    if (scene === 'servers') {
+      const online = svcs.filter((s) => s.status === 'online').length;
+      return {
+        metric: svcs.length ? `${online}/${svcs.length}` : 'PROBING',
+        sublabel: 'LOCAL SERVICES ONLINE',
+      };
+    }
+    if (scene === 'alert') {
+      const current = state.activeAlert || alerts[0] || null;
+      return {
+        metric: current ? current.metric : 'NOMINAL',
+        sublabel: current ? current.sublabel : 'NO ACTIVE ALERTS',
+      };
+    }
+    return { metric: 'ONLINE', sublabel: 'ALL SUBSYSTEMS READY' };
+  }
+
+  function applyComputeFields(sample = {}) {
+    const compute = state.telemetry.compute;
+    if (typeof sample.cpu === 'number' && Number.isFinite(sample.cpu)) {
+      const cpu = Math.max(1, Math.min(100, Math.round(sample.cpu)));
+      compute.cpu = cpu;
+      compute.cpuHistory = [...compute.cpuHistory.slice(-11), cpu];
+    }
+    if (typeof sample.mem === 'number' && Number.isFinite(sample.mem)) {
+      const mem = Math.max(1, Math.min(100, Math.round(sample.mem)));
+      compute.mem = mem;
+      compute.memHistory = [...compute.memHistory.slice(-11), mem];
+    }
+    if (typeof sample.memUsedGB === 'number' && Number.isFinite(sample.memUsedGB)) {
+      compute.memUsedGB = sample.memUsedGB;
+    }
+    if (typeof sample.memTotalGB === 'number' && Number.isFinite(sample.memTotalGB)) {
+      compute.memTotalGB = sample.memTotalGB;
+    }
+    if (sample.gpu === null || (typeof sample.gpu === 'number' && Number.isFinite(sample.gpu))) {
+      compute.gpu = sample.gpu === null ? null : Math.max(0, Math.min(100, Math.round(sample.gpu)));
+    }
+    if (sample.gpuName !== undefined) compute.gpuName = sample.gpuName || null;
+    if (sample.gpuTemp === null || (typeof sample.gpuTemp === 'number' && Number.isFinite(sample.gpuTemp))) {
+      compute.gpuTemp = sample.gpuTemp;
+    }
+    if (sample.vramUsedMB !== undefined) compute.vramUsedMB = sample.vramUsedMB;
+    if (sample.vramTotalMB !== undefined) compute.vramTotalMB = sample.vramTotalMB;
+    if (sample.batteryPct !== undefined) compute.batteryPct = sample.batteryPct;
+    if (sample.batteryPlugged !== undefined) compute.batteryPlugged = sample.batteryPlugged;
+    if (typeof sample.netMbps === 'number' && Number.isFinite(sample.netMbps)) {
+      compute.netMbps = Math.max(0, sample.netMbps);
+      state.telemetry.network.netMbps = compute.netMbps;
+    }
+    if (typeof sample.netAdapter === 'string') {
+      compute.netAdapter = sample.netAdapter;
+      state.telemetry.network.adapter = sample.netAdapter;
+    }
+    if (typeof sample.cores === 'number' && Number.isFinite(sample.cores)) {
+      compute.cores = sample.cores;
+    }
+    if (typeof sample.source === 'string') {
+      compute.source = sample.source;
+    }
+    if (typeof sample.hostname === 'string' && sample.hostname) {
+      compute.hostname = sample.hostname;
+    }
+    if (typeof sample.uptimeSec === 'number' && Number.isFinite(sample.uptimeSec)) {
+      compute.uptimeSec = Math.max(0, Math.round(sample.uptimeSec));
+    } else if (typeof sample.uptime === 'number' && Number.isFinite(sample.uptime)) {
+      compute.uptimeSec = Math.max(0, Math.round(sample.uptime));
+    }
   }
 
   return {
@@ -102,9 +193,8 @@ export function createJarvisStore(initialOverrides = {}) {
       state.theme = 'normal';
       state.metric = 'ONLINE';
       state.sublabel = 'STANDBY · CLICK CORE OR SPEAK';
-      state.subtitle = 'Hey Jarvis, give me an update.';
+      state.subtitle = 'Hey Jarvis, give me a system briefing.';
       state.briefingRunning = false;
-      state.pendingAction = null;
       appendLog('HUD_CORE', 'Entered low-power standby mode', 'info');
       notify();
     },
@@ -117,36 +207,12 @@ export function createJarvisStore(initialOverrides = {}) {
       if (opts.theme === 'alert' || opts.theme === 'normal') {
         state.theme = opts.theme;
       } else {
-        state.theme = nextScene === 'alert' ? 'alert' : 'normal';
+        state.theme = nextScene === 'alert' && state.activeAlert ? 'alert' : nextScene === 'alert' ? 'alert' : 'normal';
       }
 
-      if (typeof opts.metric === 'string') {
-        state.metric = opts.metric;
-      } else if (nextScene === 'orb') {
-        state.metric = 'ONLINE';
-      } else if (nextScene === 'revenue') {
-        state.metric = '₹4,82,310';
-      } else if (nextScene === 'globe') {
-        state.metric = state.telemetry.visitors.online.toLocaleString('en-US');
-      } else if (nextScene === 'servers') {
-        state.metric = `${state.telemetry.compute.latencyMs} ms`;
-      } else if (nextScene === 'alert') {
-        state.metric = 'FAILED';
-      }
-
-      if (typeof opts.sublabel === 'string') {
-        state.sublabel = opts.sublabel;
-      } else if (nextScene === 'orb') {
-        state.sublabel = 'ALL SUBSYSTEMS READY';
-      } else if (nextScene === 'revenue') {
-        state.sublabel = `+${state.telemetry.revenue.deltaPct}% SINCE MIDNIGHT`;
-      } else if (nextScene === 'globe') {
-        state.sublabel = `VISITORS NOW · ${state.telemetry.visitors.peakCity.toUpperCase()} PEAK`;
-      } else if (nextScene === 'servers') {
-        state.sublabel = 'CLUSTER LATENCY · STEADY';
-      } else if (nextScene === 'alert') {
-        state.sublabel = 'DEPLOY-WORKER · BUILD #842';
-      }
+      const defaults = computeDefaultsForScene(nextScene);
+      state.metric = typeof opts.metric === 'string' ? opts.metric : defaults.metric;
+      state.sublabel = typeof opts.sublabel === 'string' ? opts.sublabel : defaults.sublabel;
 
       if (typeof opts.subtitle === 'string') {
         state.subtitle = opts.subtitle;
@@ -155,46 +221,39 @@ export function createJarvisStore(initialOverrides = {}) {
       notify();
     },
 
-    triggerDeployFailure(customSubtitle) {
+    activateRealAlert(alert) {
+      if (!alert) return;
       state.mode = 'active';
       state.scene = 'alert';
       state.theme = 'alert';
-      state.metric = 'FAILED';
-      state.sublabel = 'DEPLOY-WORKER · BUILD #842';
-      state.subtitle =
-        typeof customSubtitle === 'string'
-          ? customSubtitle
-          : 'But one deploy failed overnight. Shall I roll it back?';
-      state.pendingAction = { id: 'rollback', label: 'Roll Back Deploy' };
-      setServiceStatus('deploy-worker', 'failed', 412);
-      appendLog('DEPLOY', 'Build #842 failed on deploy-worker (exit 1)', 'alert');
-      notify();
-    },
-
-    executeRollback() {
-      state.mode = 'active';
-      state.theme = 'normal';
-      state.scene = 'servers';
-      state.metric = '42 ms';
-      state.sublabel = 'ROLLBACK COMPLETE · BUILD #841';
-      state.subtitle = 'Rollback complete. All 6 services are healthy and steady at 42 milliseconds.';
-      state.pendingAction = null;
-      state.telemetry.compute.latencyMs = 42;
-      setServiceStatus('deploy-worker', 'online', 49);
-      appendLog('ROLLBACK', 'Restored build #841 on deploy-worker — healthy', 'ok');
+      state.activeAlert = alert;
+      state.metric = alert.metric || 'ALERT';
+      state.sublabel = alert.sublabel || alert.title || 'SYSTEM ALERT';
+      state.subtitle = `${alert.title}. ${alert.detail || ''}`.trim();
+      state.pendingAction = {
+        id: 'inspect-alert',
+        label: 'Inspect in Dev Agent',
+        alert,
+      };
+      appendLog('ALERT', `${alert.title} (${alert.detail || ''})`, 'alert');
       notify();
     },
 
     dismissAlert() {
+      if (state.activeAlert?.id) {
+        dismissedAlertIds.add(state.activeAlert.id);
+      }
+      state.activeAlert = null;
       state.pendingAction = null;
       state.theme = 'normal';
       if (state.scene === 'alert') {
         state.scene = 'orb';
-        state.metric = 'ONLINE';
-        state.sublabel = 'ALERT ACKNOWLEDGED';
+        const d = computeDefaultsForScene('orb');
+        state.metric = d.metric;
+        state.sublabel = d.sublabel;
       }
-      state.subtitle = 'Alert dismissed. Monitoring deploy-worker in the background.';
-      appendLog('ALERT', 'Operator acknowledged failed deploy alert', 'warn');
+      state.subtitle = 'Alert dismissed. Monitoring continues in the background.';
+      appendLog('ALERT', 'Operator dismissed active system alert', 'warn');
       notify();
     },
 
@@ -204,35 +263,45 @@ export function createJarvisStore(initialOverrides = {}) {
     },
 
     updateCompute(sample = {}) {
-      const compute = state.telemetry.compute;
-      if (typeof sample.cpu === 'number' && Number.isFinite(sample.cpu)) {
-        const cpu = Math.max(1, Math.min(100, Math.round(sample.cpu)));
-        compute.cpu = cpu;
-        compute.cpuHistory = [...compute.cpuHistory.slice(-11), cpu];
+      applyComputeFields(sample);
+      notify();
+    },
+
+    updateWorkspaceTelemetry(payload = {}) {
+      if (payload.compute) {
+        applyComputeFields({ ...payload.compute, source: 'local-os' });
       }
-      if (typeof sample.mem === 'number' && Number.isFinite(sample.mem)) {
-        const mem = Math.max(1, Math.min(100, Math.round(sample.mem)));
-        compute.mem = mem;
-        compute.memHistory = [...compute.memHistory.slice(-11), mem];
+      if (Array.isArray(payload.disks)) state.telemetry.disks = payload.disks;
+      if (Array.isArray(payload.topApps)) state.telemetry.topApps = payload.topApps;
+      if (Array.isArray(payload.ports)) state.telemetry.ports = payload.ports;
+      if (Array.isArray(payload.services)) state.telemetry.services = payload.services;
+      if (Array.isArray(payload.gitRepos)) state.telemetry.gitRepos = payload.gitRepos;
+      if (payload.network && typeof payload.network === 'object') {
+        state.telemetry.network = { ...state.telemetry.network, ...payload.network };
       }
-      if (typeof sample.gpu === 'number' && Number.isFinite(sample.gpu)) {
-        compute.gpu = Math.max(1, Math.min(100, Math.round(sample.gpu)));
+      if (Array.isArray(payload.alerts)) {
+        state.telemetry.alerts = payload.alerts;
+        const activeHigh = payload.alerts.find(
+          (a) => (a.severity === 'critical' || a.severity === 'high') && !dismissedAlertIds.has(a.id),
+        );
+        if (activeHigh && !state.activeAlert) {
+          state.activeAlert = activeHigh;
+          state.pendingAction = {
+            id: 'inspect-alert',
+            label: 'Inspect in Dev Agent',
+            alert: activeHigh,
+          };
+          appendLog('ALERT', activeHigh.title, 'warn');
+        } else if (!activeHigh && state.activeAlert && !payload.alerts.some((a) => a.id === state.activeAlert.id)) {
+          state.activeAlert = null;
+          state.pendingAction = null;
+        }
       }
-      if (typeof sample.netMbps === 'number' && Number.isFinite(sample.netMbps)) {
-        compute.netMbps = Math.max(1, Math.round(sample.netMbps));
-      }
-      if (typeof sample.latencyMs === 'number' && Number.isFinite(sample.latencyMs)) {
-        compute.latencyMs = Math.max(1, Math.round(sample.latencyMs));
-      }
-      if (typeof sample.source === 'string') {
-        compute.source = sample.source;
-      }
-      if (typeof sample.hostname === 'string' && sample.hostname) {
-        compute.hostname = sample.hostname;
-      }
-      if (typeof sample.uptimeSec === 'number' && Number.isFinite(sample.uptimeSec)) {
-        compute.uptimeSec = Math.max(0, Math.round(sample.uptimeSec));
-      }
+      notify();
+    },
+
+    setTasks(tasks) {
+      state.telemetry.tasks = Array.isArray(tasks) ? tasks : [];
       notify();
     },
 
@@ -262,8 +331,6 @@ export function createJarvisStore(initialOverrides = {}) {
     setAudioLevel(level) {
       const num = Number(level);
       state.audioLevel = Number.isFinite(num) ? Math.max(0, Math.min(1, num)) : 0;
-      // Intentionally do not spam full DOM rerenders on every animation frame;
-      // HologramRenderer reads audioLevel directly at 60fps.
     },
 
     setVoiceEnabled(flag) {

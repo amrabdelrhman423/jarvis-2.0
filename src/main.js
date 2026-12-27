@@ -92,24 +92,21 @@ function renderKeyStatus(status) {
   const sttPill = document.getElementById('pill-stt-ready');
   if (geminiPill) {
     if (status?.hasGeminiKey) {
-      geminiPill.textContent = 'Gemini Key ✓';
+      geminiPill.textContent = 'AI Core ✓';
       geminiPill.className = 'key-pill is-ok';
       geminiPill.onclick = null;
     } else {
-      geminiPill.textContent = 'Add Gemini Key';
+      geminiPill.textContent = 'Configure Key';
       geminiPill.className = 'key-pill is-warn';
       geminiPill.onclick = () => store.setSettingsOpen(true);
     }
   }
   if (sttPill) {
-    if (status?.hasGroqKey) {
-      sttPill.textContent = 'STT: Groq Whisper ✓';
-      sttPill.className = 'key-pill is-ok';
-    } else if (status?.hasGeminiKey) {
-      sttPill.textContent = 'STT: Gemini Audio ✓';
+    if (status?.hasGroqKey || status?.hasGeminiKey) {
+      sttPill.textContent = 'Voice Ready ✓';
       sttPill.className = 'key-pill is-ok';
     } else {
-      sttPill.textContent = 'STT: Needs Key';
+      sttPill.textContent = 'Voice Off';
       sttPill.className = 'key-pill is-warn';
     }
   }
@@ -214,8 +211,36 @@ function syncVoiceUiState(voiceState) {
   }
 }
 
+const MIC_STORAGE_KEY = 'jarvis2_mic_id';
+
+function getSavedMicId() {
+  try {
+    return localStorage.getItem(MIC_STORAGE_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+async function populateMicSelector() {
+  const selectEl = document.getElementById('settings-mic-device');
+  if (!selectEl || !voice?.listAudioInputs) return;
+  const saved = getSavedMicId();
+  const list = await voice.listAudioInputs();
+  const opts = ['<option value="">Auto (Default + Fallback)</option>'];
+  for (const dev of list) {
+    const label = (dev.label || `Microphone (${dev.deviceId.slice(0, 6)})`)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+    const id = String(dev.deviceId).replace(/"/g, '&quot;');
+    opts.push(`<option value="${id}"${dev.deviceId === saved ? ' selected' : ''}>${label}</option>`);
+  }
+  selectEl.innerHTML = opts.join('');
+}
+
 function triggerVoiceToggle() {
   voice.toggleListening({
+    preferredDeviceId: getSavedMicId(),
     onResult: (transcript) => handleQuery(transcript),
     onError: (msg) => {
       store.addLog('MIC', msg, 'warn');
@@ -430,7 +455,7 @@ if (desktop?.agent) {
         sublabel: String(ev.name || 'TOOL').toUpperCase(),
         subtitle: `Running ${ev.name}…`,
       });
-      store.addLog('ADK_TOOL', ev.name, 'info');
+      store.addLog('ACTION', ev.name, 'info');
     } else if (ev.type === 'approval_request') {
       store.setScene('alert', {
         theme: 'alert',
@@ -464,10 +489,11 @@ if (desktop?.agent) {
       });
     } else if (ev.type === 'text') {
       const summary = extractSpokenSummary(ev.text);
+      const modeLabel = agentSettingsCache.model === 'gemini-3-flash-preview' ? 'DEEP MODE' : 'FAST MODE';
       store.setScene('orb', {
         theme: 'normal',
         metric: 'READY',
-        sublabel: 'ADK DEVELOPER AGENT',
+        sublabel: 'JARVIS ASSISTANT',
         subtitle: summary || ev.text.slice(0, 180),
       });
       syncAgentScenePills('orb');
@@ -475,7 +501,7 @@ if (desktop?.agent) {
         pill: '● NEURAL CORE READY',
         state: 'ready',
         metric: 'ONLINE',
-        sublabel: `ADK · ${String(agentSettingsCache.model || 'GEMINI').toUpperCase()}`,
+        sublabel: `JARVIS · ${modeLabel}`,
         subtitle: summary || ev.text.slice(0, 180),
       });
       sfx.playSceneSwitch();
@@ -498,7 +524,9 @@ if (desktop?.agent) {
         subtitle: ev.message || 'Agent error',
       });
       sfx.playAlert();
-      store.addLog('ADK_ERR', ev.message || 'Agent error', 'alert');
+      store.addLog('ASSISTANT', ev.message || 'Assistant error', 'alert');
+    } else if (ev.type === 'tasks_changed') {
+      loadTasks();
     } else if (ev.type === 'reset') {
       store.setScene('orb', { theme: 'normal' });
       syncAgentScenePills('orb');
@@ -506,7 +534,7 @@ if (desktop?.agent) {
         pill: '● NEURAL CORE READY',
         state: 'ready',
         metric: 'ONLINE',
-        sublabel: 'ADK DEVELOPER AGENT · CLICK ORB TO TALK',
+        sublabel: 'JARVIS ASSISTANT · CLICK ORB TO TALK',
         subtitle: 'New session ready. Press the orb or Ctrl+Alt+Space to speak.',
       });
     }
@@ -540,7 +568,7 @@ async function handleQuery(rawText) {
     store.setScene('orb', {
       theme: 'normal',
       metric: 'THINKING',
-      sublabel: 'ADK DEVELOPER AGENT',
+      sublabel: 'JARVIS ASSISTANT',
       subtitle: query,
     });
     syncAgentScenePills('orb');
@@ -576,15 +604,10 @@ async function handleQuery(rawText) {
     return;
   }
 
-  if (reply.command === 'rollback') {
-    store.executeRollback();
-    sfx.playRollbackSuccess();
-    voice.speak(store.getState().subtitle);
-    return;
-  }
-
   if (reply.command === 'triggerAlert') {
-    store.triggerDeployFailure(reply.speech);
+    const topAlert = store.getState().telemetry.alerts?.[0];
+    if (topAlert) store.activateRealAlert(topAlert);
+    else store.setScene('alert', { theme: 'alert', subtitle: reply.speech });
     sfx.playAlert();
     voice.speak(reply.speech);
     return;
@@ -598,7 +621,8 @@ async function handleQuery(rawText) {
   });
 
   if (reply.suggestedAction && reply.scene === 'alert') {
-    store.triggerDeployFailure(reply.speech);
+    const topAlert = store.getState().telemetry.alerts?.[0];
+    if (topAlert) store.activateRealAlert(topAlert);
     sfx.playAlert();
   } else {
     sfx.playSceneSwitch();
@@ -618,8 +642,7 @@ function updateClock() {
 updateClock();
 setInterval(updateClock, 1000);
 
-// Poll optional local Node server OS telemetry; gracefully simulate when hosted statically
-let simTick = 0;
+// Poll real local Node server OS telemetry; gracefully mark offline when hosted statically
 async function pollMetrics() {
   const isHttp = /^https?:$/.test(window.location.protocol);
   if (isHttp) {
@@ -628,9 +651,7 @@ async function pollMetrics() {
       if (res.ok) {
         const data = await res.json();
         store.updateCompute({
-          cpu: data.cpu,
-          mem: data.mem,
-          hostname: data.hostname,
+          ...data,
           uptimeSec: data.uptime,
           source: 'local-os',
         });
@@ -647,17 +668,56 @@ async function pollMetrics() {
         return;
       }
     } catch {
-      // Static mode fallback below
+      // Static/offline mode below
     }
   }
-  simTick += 1;
-  const cpu = 32 + Math.sin(simTick * 0.65) * 9 + Math.cos(simTick * 0.27) * 5;
-  const mem = 60 + Math.sin(simTick * 0.31) * 3;
-  const gpu = 27 + Math.abs(Math.sin(simTick * 0.5)) * 11;
-  store.updateCompute({ cpu, mem, gpu, source: 'simulated' });
+  store.updateCompute({ source: 'offline' });
 }
+
+async function pollWorkspaceTelemetry(force = false) {
+  if (!/^https?:$/.test(window.location.protocol)) return;
+  try {
+    const res = await fetch(`/api/workspace-telemetry${force ? '?force=1' : ''}`, { cache: 'no-store' });
+    if (res.ok) {
+      const data = await res.json();
+      store.updateWorkspaceTelemetry(data);
+    }
+  } catch {
+    // Offline fallback
+  }
+}
+
+async function loadTasks() {
+  if (!/^https?:$/.test(window.location.protocol)) return;
+  try {
+    const res = await fetch('/api/tasks', { cache: 'no-store' });
+    if (res.ok) {
+      const data = await res.json();
+      if (data.ok && Array.isArray(data.tasks)) {
+        store.setTasks(data.tasks);
+      }
+    }
+  } catch {
+    // Ignore offline
+  }
+}
+
+function sendToDevAgent(promptText) {
+  const clean = String(promptText || '').trim();
+  if (!clean) return;
+  if (desktop?.agent) {
+    setHudView('agent');
+    handleQuery(clean);
+  } else {
+    handleQuery(clean);
+  }
+}
+
 pollMetrics();
 setInterval(pollMetrics, 2500);
+pollWorkspaceTelemetry(false);
+setInterval(() => pollWorkspaceTelemetry(false), 15000);
+loadTasks();
 
 // Event Bindings
 document.getElementById('standby-orb-trigger')?.addEventListener('click', () => {
@@ -689,35 +749,147 @@ document.getElementById('scene-pills')?.addEventListener('click', (e) => {
   briefing.cancel();
   const scene = btn.dataset.scene;
   if (scene === 'alert') {
-    store.triggerDeployFailure();
-    sfx.playAlert();
+    const topAlert = store.getState().activeAlert || store.getState().telemetry.alerts?.[0];
+    if (topAlert) {
+      store.activateRealAlert(topAlert);
+      sfx.playAlert();
+    } else {
+      store.setScene('alert', {
+        theme: 'normal',
+        metric: 'NOMINAL',
+        sublabel: 'NO ACTIVE ALERTS',
+        subtitle: 'All monitored PC checks look healthy right now.',
+      });
+      sfx.playSceneSwitch();
+    }
   } else {
-    store.setScene(scene, {
-      theme: 'normal',
-      subtitle:
-        scene === 'orb'
-          ? 'All core subsystems nominal and standing by.'
-          : scene === 'revenue'
-            ? 'Revenue is ₹4,82,310 today, up 12 percent since midnight.'
-            : scene === 'globe'
-              ? '1,284 people are online. Most active traffic is in Mumbai.'
-              : 'Servers are steady, averaging 42 milliseconds.',
-    });
+    store.setScene(scene, { theme: 'normal' });
     sfx.playSceneSwitch();
   }
 });
 
-document.getElementById('rollback-btn')?.addEventListener('click', () => {
-  briefing.cancel();
-  store.executeRollback();
-  sfx.playRollbackSuccess();
-  voice.speak(store.getState().subtitle);
+document.getElementById('inspect-alert-btn')?.addEventListener('click', () => {
+  const alert = store.getState().activeAlert || store.getState().telemetry.alerts?.[0];
+  if (alert?.agentPrompt) {
+    briefing.cancel();
+    sendToDevAgent(alert.agentPrompt);
+  }
 });
 
 document.getElementById('dismiss-alert-btn')?.addEventListener('click', () => {
   briefing.cancel();
   store.dismissAlert();
   sfx.playSceneSwitch();
+});
+
+document.getElementById('hud-refresh-btn')?.addEventListener('click', () => {
+  store.addLog('TELEMETRY', 'Manual workspace refresh triggered', 'info');
+  pollWorkspaceTelemetry(true);
+});
+
+document.getElementById('disks-list')?.addEventListener('click', (e) => {
+  const row = e.target.closest('[data-inspect-disk]');
+  if (!row) return;
+  const drive = row.dataset.inspectDisk;
+  const pct = row.dataset.diskPct;
+  const free = row.dataset.diskFree;
+  sendToDevAgent(
+    `Drive ${drive} is ${pct}% full (${free} GB free). Inspect what is taking up space (temp files, build caches, large folders) and suggest safe cleanup options.`,
+  );
+});
+
+document.getElementById('top-apps-list')?.addEventListener('click', (e) => {
+  const row = e.target.closest('[data-inspect-app]');
+  if (!row) return;
+  const name = row.dataset.inspectApp;
+  const mem = row.dataset.appMem;
+  sendToDevAgent(`Process "${name}" is using ${mem} MB of RAM. Check its details and tell me if it is safe to leave running or close.`);
+});
+
+document.getElementById('ports-list')?.addEventListener('click', (e) => {
+  const chip = e.target.closest('[data-inspect-port]');
+  if (!chip) return;
+  const port = chip.dataset.inspectPort;
+  const proc = chip.dataset.portProc;
+  sendToDevAgent(`Check what is listening on local port ${port} (process: ${proc}) and whether it looks like an active dev server.`);
+});
+
+document.getElementById('git-repos-list')?.addEventListener('click', async (e) => {
+  const codeBtn = e.target.closest('[data-repo-code]');
+  if (codeBtn) {
+    const repoPath = codeBtn.dataset.repoCode;
+    if (desktop?.agent?.openInVsCode) {
+      const res = await desktop.agent.openInVsCode(repoPath).catch(() => null);
+      if (res?.ok) {
+        store.addLog('VSCODE', `Opened ${repoPath}`, 'ok');
+        return;
+      }
+    }
+    sendToDevAgent(`Open ${repoPath} in VS Code.`);
+    return;
+  }
+
+  const agentBtn = e.target.closest('[data-repo-agent]');
+  if (agentBtn) {
+    const repoPath = agentBtn.dataset.repoAgent;
+    if (desktop?.agent?.setActiveCwd) {
+      const res = await desktop.agent.setActiveCwd(repoPath).catch(() => null);
+      if (res?.ok && res.settings) {
+        agentSettingsCache = { ...agentSettingsCache, ...res.settings };
+        hydrateAgentSettingsModal(agentSettingsCache);
+      }
+    }
+    setHudView('agent');
+    store.addLog('WORKSPACE', `Active folder: ${repoPath}`, 'ok');
+  }
+});
+
+document.getElementById('task-add-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const input = document.getElementById('task-add-input');
+  const title = input?.value?.trim();
+  if (!title) return;
+  input.value = '';
+  try {
+    const res = await fetch('/api/tasks', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title }),
+    });
+    const data = await res.json();
+    if (data.ok && Array.isArray(data.tasks)) {
+      store.setTasks(data.tasks);
+      store.addLog('TASK', `Added: ${title}`, 'ok');
+    }
+  } catch {
+    store.addLog('TASK', 'Failed to save task', 'warn');
+  }
+});
+
+document.getElementById('tasks-list')?.addEventListener('click', async (e) => {
+  const delBtn = e.target.closest('[data-task-delete]');
+  if (delBtn) {
+    const id = delBtn.dataset.taskDelete;
+    const res = await fetch(`/api/tasks/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => null);
+    const data = await res?.json().catch(() => null);
+    if (data?.ok && Array.isArray(data.tasks)) {
+      store.setTasks(data.tasks);
+    }
+    return;
+  }
+  const chk = e.target.closest('[data-task-toggle]');
+  if (chk) {
+    const id = chk.dataset.taskToggle;
+    const res = await fetch(`/api/tasks/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ done: chk.checked }),
+    }).catch(() => null);
+    const data = await res?.json().catch(() => null);
+    if (data?.ok && Array.isArray(data.tasks)) {
+      store.setTasks(data.tasks);
+    }
+  }
 });
 
 document.getElementById('voice-toggle')?.addEventListener('click', () => {
@@ -753,6 +925,7 @@ document.getElementById('mic-btn')?.addEventListener('click', () => {
 document.getElementById('settings-btn')?.addEventListener('click', () => {
   if (desktop?.agent) {
     hydrateAgentSettingsModal(agentSettingsCache);
+    populateMicSelector().catch(() => {});
   }
   store.setSettingsOpen(true);
 });
@@ -780,6 +953,14 @@ document.getElementById('settings-form')?.addEventListener('submit', (e) => {
   persistAiConfig(nextConfig);
 
   if (desktop?.agent) {
+    const micEl = document.getElementById('settings-mic-device');
+    if (micEl) {
+      try {
+        localStorage.setItem(MIC_STORAGE_KEY, micEl.value || '');
+      } catch {
+        // ignore storage errors
+      }
+    }
     const rootsRaw = document.getElementById('settings-agent-roots')?.value || '';
     const roots = rootsRaw
       .split(/\r?\n/)
@@ -823,8 +1004,14 @@ window.addEventListener('keydown', (e) => {
   if (sceneMap[e.key]) {
     briefing.cancel();
     if (sceneMap[e.key] === 'alert') {
-      store.triggerDeployFailure();
-      sfx.playAlert();
+      const topAlert = store.getState().activeAlert || store.getState().telemetry.alerts?.[0];
+      if (topAlert) {
+        store.activateRealAlert(topAlert);
+        sfx.playAlert();
+      } else {
+        store.setScene('alert', { theme: 'normal' });
+        sfx.playSceneSwitch();
+      }
     } else {
       store.setScene(sceneMap[e.key]);
       sfx.playSceneSwitch();

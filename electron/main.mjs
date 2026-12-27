@@ -1,9 +1,11 @@
 import { app, BrowserWindow, dialog, globalShortcut, Tray, Menu, ipcMain, nativeImage, safeStorage, session, shell } from 'electron';
+import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createAppServer, loadDotEnv } from '../server/server.mjs';
+import { createAppServer, loadDotEnv, setRuntimeOptions } from '../server/server.mjs';
 import { DEFAULT_AGENT_SETTINGS, loadDesktopAiConfig, saveDesktopAiConfig } from './configStore.mjs';
 import { createAgentService } from './agent/agentService.mjs';
+import { createWorkspaceGuard } from './agent/workspace.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -218,6 +220,36 @@ function registerIpcHandlers() {
     return { canceled: false, path: chosen };
   });
 
+  ipcMain.handle('agent:set-active-cwd', async (_event, dir) => {
+    if (!agentService || typeof dir !== 'string' || !dir.trim()) {
+      return { ok: false, error: 'Invalid folder path' };
+    }
+    const updated = await agentService.updateSettings({ activeCwd: dir.trim() });
+    const existing = loadDesktopAiConfig(getConfigPath(), getDecryptFn());
+    saveDesktopAiConfig(getConfigPath(), { ...existing, agent: updated }, getEncryptFn());
+    return { ok: true, settings: updated };
+  });
+
+  ipcMain.handle('agent:open-vscode', (_event, dir) => {
+    if (typeof dir !== 'string' || !dir.trim()) {
+      return { ok: false, error: 'Invalid folder path' };
+    }
+    try {
+      const roots = agentService?.getSettings().roots || ['D:\\'];
+      const guard = createWorkspaceGuard({ roots });
+      const resolved = guard.resolveInside(dir.trim(), { allowSecret: true });
+      const child = spawn('cmd.exe', ['/d', '/s', '/c', 'code', resolved], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      child.unref();
+      return { ok: true, path: resolved };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
   ipcMain.handle('agent:send', (_event, text) => {
     if (!agentService) return { ok: false, error: 'Agent service not initialized' };
     return agentService.send(text);
@@ -346,6 +378,11 @@ if (!hasLock) {
     }
 
     const agentCfg = savedCfg.agent || DEFAULT_AGENT_SETTINGS;
+    const taskFilePath = path.join(app.getPath('userData'), 'tasks.json');
+    setRuntimeOptions({
+      taskFilePath,
+      getWorkspaceRoots: () => agentService?.getSettings().roots || agentCfg.roots || ['D:\\'],
+    });
     agentService = createAgentService({
       roots: agentCfg.roots,
       activeCwd: agentCfg.activeCwd,
@@ -353,6 +390,12 @@ if (!hasLock) {
       commandTimeoutSec: agentCfg.commandTimeoutSec,
       speakReplies: agentCfg.speakReplies,
       auditLogPath: path.join(app.getPath('userData'), 'agent-audit.log'),
+      taskFilePath,
+      onTasksChanged: () => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('agent:event', { type: 'tasks_changed' });
+        }
+      },
       onEvent: (ev) => {
         if (mainWindow && !mainWindow.isDestroyed()) {
           mainWindow.webContents.send('agent:event', ev);
@@ -368,11 +411,10 @@ if (!hasLock) {
     });
 
     session.defaultSession.setPermissionCheckHandler((_wc, permission) => {
-      if (permission === 'media' || permission === 'audioCapture') return true;
-      return false;
+      return permission === 'media' || permission === 'audioCapture' || permission === 'speaker-selection';
     });
     session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
-      callback(permission === 'media' || permission === 'audioCapture');
+      callback(permission === 'media' || permission === 'audioCapture' || permission === 'speaker-selection');
     });
 
     registerIpcHandlers();

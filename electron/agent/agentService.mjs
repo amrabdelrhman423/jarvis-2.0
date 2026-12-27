@@ -5,6 +5,7 @@ import { createWorkspaceGuard } from './workspace.mjs';
 import { createDevTools, buildApprovalPreview } from './tools.mjs';
 import { createDevAgent, DEFAULT_AGENT_MODEL } from './devAgent.mjs';
 import { detectDevEnvironment } from './envDetect.mjs';
+import { createTaskStore } from '../../server/taskStore.mjs';
 
 const APP_NAME = 'jarvis_dev_agent';
 const USER_ID = 'local_dev';
@@ -17,6 +18,8 @@ export function createAgentService({
   commandTimeoutSec = 60,
   speakReplies = true,
   auditLogPath = null,
+  taskFilePath = null,
+  onTasksChanged = () => {},
   approvalTimeoutMs = DEFAULT_APPROVAL_TIMEOUT_MS,
   onEvent = () => {},
   onHudScene = () => {},
@@ -93,6 +96,7 @@ export function createAgentService({
       // Keep default envSummary
     }
 
+    const taskStore = taskFilePath ? createTaskStore(taskFilePath) : null;
     const tools = createDevTools({
       workspace,
       defaultTimeoutSec: settings.commandTimeoutSec,
@@ -102,6 +106,8 @@ export function createAgentService({
       openUrlFn,
       getAbortSignal: () => activeAbortController?.signal,
       getActiveCwd: () => settings.activeCwd || workspace.roots[0],
+      taskStore,
+      onTasksChanged,
     });
 
     const agent = createDevAgent({

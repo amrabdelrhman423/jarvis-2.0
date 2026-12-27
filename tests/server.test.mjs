@@ -1,7 +1,10 @@
 import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createAppServer } from '../server/server.mjs';
+import { createAppServer, setRuntimeOptions } from '../server/server.mjs';
 
 function rawGetStatus(port, pathStr) {
   return new Promise((resolve, reject) => {
@@ -82,5 +85,49 @@ test('server serves index.html, /api/metrics JSON, and blocks path traversal', a
     assert.match(noAudioBody.error, /audio/i);
   } finally {
     await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('server supports /api/tasks CRUD lifecycle', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-srv-tasks-'));
+  setRuntimeOptions({ taskFilePath: path.join(tmpDir, 'tasks.json') });
+
+  const server = createAppServer();
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const emptyRes = await fetch(`${baseUrl}/api/tasks`);
+    assert.equal(emptyRes.status, 200);
+    const emptyBody = await emptyRes.json();
+    assert.deepEqual(emptyBody.tasks, []);
+
+    const addRes = await fetch(`${baseUrl}/api/tasks`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Clean C drive caches', time: '17:00' }),
+    });
+    assert.equal(addRes.status, 201);
+    const added = await addRes.json();
+    assert.equal(added.tasks.length, 1);
+
+    const id = added.task.id;
+    const patchRes = await fetch(`${baseUrl}/api/tasks/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ done: true }),
+    });
+    assert.equal(patchRes.status, 200);
+    const patched = await patchRes.json();
+    assert.equal(patched.task.done, true);
+
+    const delRes = await fetch(`${baseUrl}/api/tasks/${id}`, { method: 'DELETE' });
+    assert.equal(delRes.status, 200);
+    const deleted = await delRes.json();
+    assert.equal(deleted.tasks.length, 0);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

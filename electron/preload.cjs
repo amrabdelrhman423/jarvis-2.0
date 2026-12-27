@@ -30,6 +30,8 @@ contextBridge.exposeInMainWorld('jarvisDesktop', {
     getEnvironment: (opts) => ipcRenderer.invoke('agent:env', opts),
     getStatus: () => ipcRenderer.invoke('agent:status'),
     pickFolder: () => ipcRenderer.invoke('agent:pick-folder'),
+    setActiveCwd: (dir) => ipcRenderer.invoke('agent:set-active-cwd', dir),
+    openInVsCode: (dir) => ipcRenderer.invoke('agent:open-vscode', dir),
     getSettings: () => ipcRenderer.invoke('agent:settings:get'),
     setSettings: (patch) => ipcRenderer.invoke('agent:settings:set', patch),
     onEvent: (cb) => {

@@ -3,8 +3,24 @@ import assert from 'node:assert/strict';
 import { createJarvisStore } from '../src/store/jarvisStore.js';
 import { createBriefingController } from '../src/services/briefingController.js';
 
-test('briefing completes all 5 steps and ends in amber deploy alert state', async () => {
+test('briefing completes 5 live steps and activates real alert when present', async () => {
   const store = createJarvisStore({ voiceEnabled: false });
+  store.updateWorkspaceTelemetry({
+    compute: { cpu: 31, mem: 64, gpu: 8, gpuTemp: 60, batteryPct: 95, hostname: 'DEV-LAPTOP' },
+    disks: [{ drive: 'C:\\', usedPct: 88, freeGB: 39, totalGB: 320 }],
+    alerts: [
+      {
+        id: 'disk:c:\\',
+        severity: 'high',
+        title: 'Drive C:\\ is 88% full',
+        detail: '39 GB free',
+        metric: '88% FULL',
+        sublabel: 'DRIVE C:\\ · 39 GB FREE',
+        agentPrompt: 'Check C:\\',
+      },
+    ],
+  });
+
   const visitedScenes = [];
   store.subscribe((s) => {
     if (visitedScenes.at(-1) !== s.scene) visitedScenes.push(s.scene);
@@ -21,7 +37,7 @@ test('briefing completes all 5 steps and ends in amber deploy alert state', asyn
   assert.equal(finished, true);
   assert.deepEqual(visitedScenes, ['orb', 'revenue', 'globe', 'servers', 'alert']);
   assert.equal(store.getState().theme, 'alert');
-  assert.equal(store.getState().pendingAction?.id, 'rollback');
+  assert.equal(store.getState().activeAlert?.id, 'disk:c:\\');
   assert.equal(store.getState().briefingRunning, false);
 });
 

@@ -1,5 +1,3 @@
-import { formatINR } from '../data/mockTelemetry.js';
-
 function escapeHtml(str) {
   return String(str ?? '')
     .replace(/&/g, '&amp;')
@@ -31,10 +29,10 @@ function renderUptime(seconds) {
 }
 
 function providerLabel(provider) {
-  if (provider === 'gemini') return 'Gemini Free';
-  if (provider === 'groq') return 'Groq Free';
-  if (provider === 'ollama') return 'Ollama Local';
-  return 'Built-in $0';
+  if (provider === 'gemini') return 'Cloud AI';
+  if (provider === 'groq') return 'Cloud AI';
+  if (provider === 'ollama') return 'Local AI';
+  return 'Built-in';
 }
 
 export function createHudRenderer(store) {
@@ -43,24 +41,28 @@ export function createHudRenderer(store) {
   const logsEl = document.getElementById('system-logs-list');
   const servicesEl = document.getElementById('services-list');
   const servicesBadgeEl = document.getElementById('services-badge');
+  const portsListEl = document.getElementById('ports-list');
   const cpuValEl = document.getElementById('cpu-val');
   const memValEl = document.getElementById('mem-val');
+  const memGbEl = document.getElementById('mem-gb-meta');
+  const gpuValEl = document.getElementById('gpu-val');
+  const batValEl = document.getElementById('bat-val');
+  const netValEl = document.getElementById('compute-net');
   const computeSourceEl = document.getElementById('compute-source');
   const computeUptimeEl = document.getElementById('compute-uptime');
   const computeSparkEl = document.getElementById('compute-sparkline');
-  const revHeroEl = document.getElementById('revenue-hero');
-  const revDeltaEl = document.getElementById('revenue-delta');
-  const revMrrEl = document.getElementById('revenue-mrr');
-  const revOrdersEl = document.getElementById('revenue-orders');
-  const revTicketEl = document.getElementById('revenue-ticket');
-  const revSparkEl = document.getElementById('revenue-sparkline');
-  const visBadgeEl = document.getElementById('visitors-badge');
-  const visRegionsEl = document.getElementById('visitors-regions');
-  const scheduleEl = document.getElementById('schedule-list');
+  const disksListEl = document.getElementById('disks-list');
+  const disksBadgeEl = document.getElementById('disks-badge');
+  const topAppsEl = document.getElementById('top-apps-list');
+  const reposBadgeEl = document.getElementById('git-repos-badge');
+  const reposListEl = document.getElementById('git-repos-list');
+  const tasksBadgeEl = document.getElementById('tasks-badge');
+  const tasksListEl = document.getElementById('tasks-list');
   const metricEl = document.getElementById('metric-value');
   const sublabelEl = document.getElementById('metric-sublabel');
   const subtitleEl = document.getElementById('subtitle-text');
   const actionBarEl = document.getElementById('action-bar');
+  const inspectBtnEl = document.getElementById('inspect-alert-btn');
   const scenePillsEl = document.getElementById('scene-pills');
   const providerPillEl = document.getElementById('provider-pill');
   const voiceToggleEl = document.getElementById('voice-toggle');
@@ -90,6 +92,15 @@ export function createHudRenderer(store) {
 
   function render(state) {
     const t = state.telemetry;
+    const c = t.compute || {};
+    const disks = Array.isArray(t.disks) ? t.disks : [];
+    const topApps = Array.isArray(t.topApps) ? t.topApps : [];
+    const ports = Array.isArray(t.ports) ? t.ports : [];
+    const services = Array.isArray(t.services) ? t.services : [];
+    const gitRepos = Array.isArray(t.gitRepos) ? t.gitRepos : [];
+    const tasks = Array.isArray(t.tasks) ? t.tasks : [];
+    const alerts = Array.isArray(t.alerts) ? t.alerts : [];
+
     if (appEl) {
       appEl.dataset.mode = state.mode;
       appEl.dataset.theme = state.theme;
@@ -97,7 +108,13 @@ export function createHudRenderer(store) {
     }
 
     if (statusChipEl) {
-      statusChipEl.textContent = state.theme === 'alert' ? 'ALERT · DEPLOY FAILED' : 'SYSTEM NOMINAL';
+      if (state.theme === 'alert' && state.activeAlert) {
+        statusChipEl.textContent = `ALERT · ${String(state.activeAlert.metric || 'CHECK').toUpperCase()}`;
+      } else if (alerts.length > 0) {
+        statusChipEl.textContent = `${alerts.length} REAL ALERT${alerts.length > 1 ? 'S' : ''}`;
+      } else {
+        statusChipEl.textContent = 'SYSTEM NOMINAL';
+      }
     }
 
     if (metricEl) metricEl.textContent = state.metric;
@@ -105,7 +122,10 @@ export function createHudRenderer(store) {
     if (subtitleEl) subtitleEl.textContent = state.subtitle;
 
     if (actionBarEl) {
-      actionBarEl.classList.toggle('is-visible', Boolean(state.pendingAction));
+      actionBarEl.classList.toggle('is-visible', Boolean(state.pendingAction && state.activeAlert));
+    }
+    if (inspectBtnEl && state.activeAlert) {
+      inspectBtnEl.title = state.activeAlert.title || 'Inspect in Dev Agent';
     }
 
     if (scenePillsEl) {
@@ -135,7 +155,7 @@ export function createHudRenderer(store) {
       modeToggleEl.textContent = state.mode === 'active' ? 'Standby' : 'Wake HUD';
     }
 
-    // Logs
+    // 1. Activity Log
     if (logsEl) {
       logsEl.innerHTML = t.logs
         .slice(-10)
@@ -151,83 +171,155 @@ export function createHudRenderer(store) {
         .join('');
     }
 
-    // Services
+    // 2. Real Local Services & Dev Ports
     if (servicesEl) {
-      const healthyCount = t.services.filter((s) => s.status === 'online').length;
+      const onlineCount = services.filter((s) => s.status === 'online').length;
       if (servicesBadgeEl) {
-        servicesBadgeEl.textContent = `${healthyCount}/${t.services.length} ONLINE`;
+        servicesBadgeEl.textContent = services.length ? `${onlineCount}/${services.length} ONLINE` : 'PROBING';
       }
-      servicesEl.innerHTML = t.services
-        .map((svc) => {
-          const failed = svc.status === 'failed';
-          const barPct = failed ? 100 : Math.min(100, Math.max(12, Math.round((svc.latencyMs / 65) * 100)));
-          return `<div class="service-row ${failed ? 'is-failed' : ''}">
-            <span class="svc-dot"></span>
-            <span class="svc-name">${escapeHtml(svc.name)}</span>
-            <span class="svc-bar"><span class="svc-bar-fill" style="display:block;width:${barPct}%"></span></span>
-            <span class="svc-ms">${failed ? 'FAIL' : `${svc.latencyMs}ms`}</span>
-          </div>`;
-        })
-        .join('');
+      servicesEl.innerHTML = services.length
+        ? services
+            .map((svc) => {
+              const isDown = svc.status !== 'online';
+              const isFail = svc.status === 'failed';
+              const barPct = isDown ? 100 : Math.min(100, Math.max(12, Math.round(((svc.latencyMs || 5) / 65) * 100)));
+              const labelRight = isFail ? 'FAIL' : isDown ? 'OFF' : svc.detail || `${svc.latencyMs}ms`;
+              return `<div class="service-row ${isFail ? 'is-failed' : isDown ? 'is-offline' : ''}" title="${escapeHtml(svc.detail || svc.status)}">
+                <span class="svc-dot"></span>
+                <span class="svc-name">${escapeHtml(svc.name)}</span>
+                <span class="svc-bar"><span class="svc-bar-fill" style="display:block;width:${barPct}%"></span></span>
+                <span class="svc-ms">${escapeHtml(labelRight)}</span>
+              </div>`;
+            })
+            .join('')
+        : '<div class="hud-empty">Scanning local services…</div>';
     }
 
-    // Compute
-    if (cpuValEl) cpuValEl.textContent = `${t.compute.cpu}%`;
-    if (memValEl) memValEl.textContent = `${t.compute.mem}%`;
+    if (portsListEl) {
+      portsListEl.innerHTML = ports.length
+        ? ports
+            .map(
+              (p) =>
+                `<button type="button" class="port-chip" data-inspect-port="${p.port}" data-port-proc="${escapeHtml(p.processName)}" title="Click to inspect :${p.port} (${escapeHtml(p.processName)}) in Dev Agent">:${p.port}</button>`,
+            )
+            .join('')
+        : '<span class="hud-empty-inline">No dev ports detected</span>';
+    }
+
+    // 3. Compute & Hardware
+    if (cpuValEl) cpuValEl.textContent = `${c.cpu ?? 0}%`;
+    if (memValEl) memValEl.textContent = `${c.mem ?? 0}%`;
+    if (memGbEl) {
+      memGbEl.textContent = c.memTotalGB ? `${c.memUsedGB}/${c.memTotalGB} GB` : '';
+    }
+    if (gpuValEl) {
+      gpuValEl.textContent =
+        typeof c.gpu === 'number'
+          ? `${c.gpu}%${typeof c.gpuTemp === 'number' ? ` · ${c.gpuTemp}°C` : ''}`
+          : 'N/A';
+      gpuValEl.title = c.gpuName ? `${c.gpuName} (${c.vramUsedMB || 0}/${c.vramTotalMB || 0} MB)` : 'No discrete GPU detected';
+    }
+    if (batValEl) {
+      batValEl.textContent =
+        typeof c.batteryPct === 'number'
+          ? `${c.batteryPct}%${c.batteryPlugged ? ' ⚡' : ''}`
+          : 'AC';
+    }
     if (computeSourceEl) {
       computeSourceEl.textContent =
-        t.compute.source === 'local-os'
-          ? `LIVE OS · ${t.compute.hostname || 'local'}`
-          : `SIM · GPU ${t.compute.gpu}%`;
+        c.source === 'local-os'
+          ? `${c.hostname || 'LOCAL-PC'}${c.cores ? ` · ${c.cores}C` : ''}`
+          : 'OFFLINE / STATIC';
     }
-    if (computeUptimeEl) computeUptimeEl.textContent = `UP ${renderUptime(t.compute.uptimeSec)}`;
+    if (netValEl) {
+      netValEl.textContent = `NET ${c.netMbps ?? 0} Mb/s`;
+    }
+    if (computeUptimeEl) computeUptimeEl.textContent = `UP ${renderUptime(c.uptimeSec)}`;
     if (computeSparkEl) {
-      const cpuPts = buildSparklinePoints(t.compute.cpuHistory);
-      const memPts = buildSparklinePoints(t.compute.memHistory);
+      const cpuPts = buildSparklinePoints(c.cpuHistory);
+      const memPts = buildSparklinePoints(c.memHistory);
       computeSparkEl.innerHTML = `
         <polyline fill="none" stroke="var(--accent-bright)" stroke-opacity="0.38" stroke-width="1.4" points="${memPts}"></polyline>
         <polyline fill="none" stroke="var(--accent)" stroke-width="2" points="${cpuPts}"></polyline>
       `;
     }
 
-    // Revenue
-    if (revHeroEl) revHeroEl.textContent = formatINR(t.revenue.today);
-    if (revDeltaEl) revDeltaEl.textContent = `+${t.revenue.deltaPct}%`;
-    if (revMrrEl) revMrrEl.textContent = t.revenue.mrr;
-    if (revOrdersEl) revOrdersEl.textContent = t.revenue.orders.toLocaleString('en-US');
-    if (revTicketEl) revTicketEl.textContent = t.revenue.avgTicket;
-    if (revSparkEl) {
-      const revPts = buildSparklinePoints(t.revenue.hourlyBars);
-      revSparkEl.innerHTML = `<polyline fill="none" stroke="var(--accent)" stroke-width="2" points="${revPts}"></polyline>`;
+    // 4. Storage & Top Apps
+    if (disksBadgeEl) {
+      disksBadgeEl.textContent = disks.length ? `${disks.length} DRIVES` : 'SCANNING';
+    }
+    if (disksListEl) {
+      disksListEl.innerHTML = disks.length
+        ? disks
+            .map((d) => {
+              const warn = d.usedPct >= 85;
+              return `<button type="button" class="disk-row ${warn ? 'is-warn' : ''}" data-inspect-disk="${escapeHtml(d.drive)}" data-disk-pct="${d.usedPct}" data-disk-free="${d.freeGB}" title="Click to inspect ${escapeHtml(d.drive)} disk usage in Dev Agent">
+                <span class="disk-name">${escapeHtml(d.drive)}</span>
+                <span class="disk-track"><span class="disk-fill" style="width:${d.usedPct}%"></span></span>
+                <span class="disk-meta">${d.usedPct}% · ${d.freeGB}G</span>
+              </button>`;
+            })
+            .join('')
+        : '<div class="hud-empty">Reading local drives…</div>';
     }
 
-    // Visitors
-    if (visBadgeEl) visBadgeEl.textContent = `${t.visitors.online.toLocaleString('en-US')} LIVE`;
-    if (visRegionsEl) {
-      visRegionsEl.innerHTML = t.visitors.regions
-        .map(
-          (r) => `<div class="region-row">
-            <span class="region-name">${escapeHtml(r.name)}</span>
-            <span class="region-track"><span class="region-fill" style="display:block;width:${r.pct}%"></span></span>
-            <span class="region-pct">${r.pct}%</span>
-          </div>`,
-        )
-        .join('');
+    if (topAppsEl) {
+      topAppsEl.innerHTML = topApps.length
+        ? topApps
+            .slice(0, 5)
+            .map(
+              (app) => `<button type="button" class="app-row" data-inspect-app="${escapeHtml(app.name)}" data-app-mem="${app.memMB}" title="Click to inspect ${escapeHtml(app.name)} in Dev Agent">
+                <span class="app-name">${escapeHtml(app.name)}${app.count > 1 ? ` <small>(${app.count})</small>` : ''}</span>
+                <span class="app-mem">${app.memMB} MB</span>
+              </button>`,
+            )
+            .join('')
+        : '<div class="hud-empty">Loading top processes…</div>';
     }
 
-    // Schedule
-    if (scheduleEl) {
-      scheduleEl.innerHTML = t.schedule
-        .map((item) => {
-          const cls =
-            item.status === 'NOW' ? 'is-now' : item.status === 'DONE' ? 'is-done' : '';
-          return `<div class="schedule-row ${cls}">
-            <span class="sched-time">${escapeHtml(item.time)}</span>
-            <span class="sched-title">${escapeHtml(item.title)}</span>
-            <span class="sched-status">${escapeHtml(item.status)}</span>
-          </div>`;
-        })
-        .join('');
+    // 5. Real Git Projects
+    if (reposBadgeEl) {
+      const dirty = gitRepos.filter((r) => r.dirtyCount > 0).length;
+      reposBadgeEl.textContent = gitRepos.length ? `${gitRepos.length} REPOS${dirty ? ` · ${dirty} MOD` : ''}` : 'SCANNING';
+    }
+    if (reposListEl) {
+      reposListEl.innerHTML = gitRepos.length
+        ? gitRepos
+            .map((r) => {
+              const dirty = r.dirtyCount > 0;
+              return `<div class="repo-row ${dirty ? 'is-dirty' : ''}">
+                <div class="repo-main">
+                  <span class="repo-name" title="${escapeHtml(r.path)}">${escapeHtml(r.name)}</span>
+                  <span class="repo-sub">${escapeHtml(r.branch)} · <span class="${dirty ? 'repo-dirty-txt' : 'repo-clean-txt'}">${dirty ? `${r.dirtyCount} mod` : 'clean'}</span>${r.lastCommit ? ` · ${escapeHtml(r.lastCommit)}` : ''}</span>
+                </div>
+                <div class="repo-actions">
+                  <button type="button" class="repo-btn" data-repo-code="${escapeHtml(r.path)}" title="Open in VS Code">Code</button>
+                  <button type="button" class="repo-btn repo-btn-agent" data-repo-agent="${escapeHtml(r.path)}" title="Set active folder in Dev Agent">Agent</button>
+                </div>
+              </div>`;
+            })
+            .join('')
+        : '<div class="hud-empty">No git repos found in allowed folders.</div>';
+    }
+
+    // 6. Editable Today's Tasks
+    if (tasksBadgeEl) {
+      const open = tasks.filter((x) => !x.done).length;
+      tasksBadgeEl.textContent = `${open} OPEN`;
+    }
+    if (tasksListEl) {
+      tasksListEl.innerHTML = tasks.length
+        ? tasks
+            .map(
+              (item) => `<div class="task-row ${item.done ? 'is-done' : ''}">
+                <input type="checkbox" class="task-check" data-task-toggle="${escapeHtml(item.id)}" ${item.done ? 'checked' : ''} aria-label="Toggle task" />
+                <span class="task-title">${escapeHtml(item.title)}</span>
+                ${item.time ? `<span class="task-time">${escapeHtml(item.time)}</span>` : ''}
+                <button type="button" class="task-del" data-task-delete="${escapeHtml(item.id)}" title="Delete task">×</button>
+              </div>`,
+            )
+            .join('')
+        : '<div class="hud-empty">No tasks yet. Add one above or ask Jarvis by voice.</div>';
     }
 
     // Settings Modal
