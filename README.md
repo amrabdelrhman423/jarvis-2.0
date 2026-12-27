@@ -23,7 +23,7 @@ A **100% free (no credit card, no billing, zero npm dependencies)** futuristic s
 
 ## Quick Start (Local)
 
-Requires Node.js 20+ (no `npm install` needed — zero external dependencies):
+Requires Node.js 20+ (no `npm install` needed for browser mode):
 
 ```bash
 git clone https://github.com/amrabdelrhman423/jarvis-2.0.git
@@ -32,6 +32,48 @@ npm start
 ```
 
 Open `http://localhost:4173` in Chrome or Edge (recommended for free Web Speech voice input/output).
+
+## Desktop App (Windows / Electron)
+
+Run Jarvis 2.0 as a native frameless Windows desktop app with a system tray icon, global summon hotkey, loopback-only local server (`127.0.0.1`), and OS-encrypted API key storage (`safeStorage`):
+
+```bash
+npm install
+npm run desktop
+```
+
+Build Windows installer (`.exe` NSIS + portable) into `dist/`:
+
+```bash
+npm run build:win
+```
+
+*(Or `npm run build:win:dir` to create an unpacked `dist/win-unpacked/Jarvis 2.0.exe` folder.)*
+
+- **Global Hotkey:** Press `Ctrl+Alt+J` anywhere to show/focus or hide Jarvis.
+- **Push-to-Talk Voice Hotkey:** Press `Ctrl+Alt+Space` to wake Jarvis and start/stop recording your instruction.
+- **System Tray:** Clicking `×` minimizes Jarvis to the system tray; right-click the tray icon to **Quit Jarvis**.
+- **Desktop Voice Input:** Electron uses `MediaRecorder` + `/api/transcribe` (Groq Whisper `whisper-large-v3-turbo`, with automatic fallback to Gemini inline audio transcription if only `GEMINI_API_KEY` is configured). Click **Mic** once to record and again to transcribe (auto-stops after 12s).
+
+## Developer Agent (Google ADK)
+
+The desktop app includes a built-in **Google ADK (`@google/adk`)** developer agent running inside the Electron main process (IPC-only, never exposed over HTTP). Switch between **Dashboard** and **Agent** in the bottom command bar (Agent is the default in desktop mode).
+
+- **Capabilities:** Inspects installed languages/SDKs and shell/terminal configuration, runs PowerShell/cmd/WSL commands, reads/searches/edits project files, runs `git status/diff/log/commit`, detects project types (`package.json`, `pubspec.yaml`, Python, Java, Docker), opens folders/files in VS Code, and drives the 3D hologram.
+- **Safety & Approvals:**
+  - Read-only actions (environment detection, `git status`, `read_file`, safe allowlisted commands) run automatically.
+  - Modifying commands (`npm install`, `npm test`, `git commit`, file writes/edits) pause and show an **Approve / Deny** card with the exact command or diff preview (auto-denied after 5 minutes).
+  - Destructive system commands (`format`, `diskpart`, `reg delete`, recursive deletes on system/drive roots, `iwr | iex`, etc.) are always blocked.
+  - File access is restricted to your allowed folders (default `D:\`, editable in **AI Settings → ADK Developer Agent**), and secret files (`.env*`, `*.pem`, `*.key`, `id_rsa*`, credential JSONs) are blocked.
+- **Terminal CLI (no UI):** Run the exact same agent in your terminal with `[y/N]` prompts:
+  ```bash
+  npm run agent
+  ```
+- **Example instructions (voice or text):**
+  - *"What programming languages and versions are installed, and which shell am I using?"*
+  - *"In D:\jarvis-2.0 run the tests and tell me what failed."*
+  - *"Show git status for D:\jarvis-2.0 and commit with message 'add agent'."*
+  - *"Open D:\my-flutter-app in VS Code and run flutter doctor."*
 
 ## Run Tests
 

@@ -19,24 +19,166 @@
     <!-- Clickable Standby Reactor Trigger -->
     <button id="standby-orb-trigger" type="button" aria-label="Wake Jarvis and launch briefing" title="Click to wake Jarvis"></button>
 
+    <!-- Standby Desktop Drag Bar -->
+    <div id="desktop-drag-bar" class="desktop-only" aria-hidden="true">
+      <span class="desktop-drag-label">JARVIS 2.0 · CTRL+ALT+J</span>
+      <div class="window-controls">
+        <button class="win-btn" type="button" data-win-action="minimize" title="Minimize">—</button>
+        <button class="win-btn" type="button" data-win-action="maximize" title="Maximize">□</button>
+        <button class="win-btn win-btn-close" type="button" data-win-action="close" title="Hide to tray">×</button>
+      </div>
+    </div>
+
     <!-- Top Status Bar -->
     <header id="top-bar">
       <div class="top-left">
         <span class="brand-mark"><span class="brand-dot"></span>JARVIS 2.0</span>
+        <div id="hud-mode-switch" class="mode-switch desktop-only" role="group" aria-label="Workspace mode">
+          <button type="button" class="mode-switch-btn is-active" data-hud-view="agent">Dev Agent</button>
+          <button type="button" class="mode-switch-btn" data-hud-view="dashboard">3D HUD</button>
+        </div>
         <span id="system-status-chip" class="status-chip">SYSTEM NOMINAL</span>
       </div>
       <div class="top-center">
-        <span class="top-meta">ZERO-BILLING BUILD</span>
+        <span class="top-meta">GOOGLE ADK · DESKTOP</span>
         <span class="top-meta">·</span>
         <span id="live-clock" class="top-meta">--:--:--</span>
       </div>
       <div class="top-right">
         <button id="voice-toggle" class="icon-btn is-active" type="button">Voice On</button>
         <button id="sfx-toggle" class="icon-btn is-active" type="button">SFX On</button>
-        <button id="settings-btn" class="icon-btn" type="button">AI Settings</button>
-        <button id="mode-toggle-btn" class="icon-btn" type="button">Standby</button>
+        <button id="settings-btn" class="icon-btn" type="button">Settings</button>
+        <button id="mode-toggle-btn" class="icon-btn hud-only-btn" type="button">Standby</button>
+        <div class="window-controls desktop-only" aria-label="Window controls">
+          <button class="win-btn" type="button" data-win-action="minimize" title="Minimize">—</button>
+          <button class="win-btn" type="button" data-win-action="maximize" title="Maximize">□</button>
+          <button class="win-btn win-btn-close" type="button" data-win-action="close" title="Hide to tray">×</button>
+        </div>
       </div>
     </header>
+
+    <!-- Dedicated Desktop 3D Hologram Developer Agent Hub -->
+    <section id="agent-workspace" class="desktop-only" aria-label="Jarvis 3D Holographic ADK Developer Agent Hub">
+      <!-- Left Telemetry & Workspace Column -->
+      <aside class="agent-sidebar">
+        <div class="hud-panel agent-card">
+          <div class="panel-header">
+            <span>Active Project</span>
+            <button id="agent-pick-folder-btn" class="mini-btn" type="button">Browse…</button>
+          </div>
+          <div id="agent-cwd-display" class="agent-cwd-display" title="Active project folder">D:\jarvis-2.0</div>
+          <div class="agent-quick-row">
+            <button id="agent-open-vscode-btn" class="mini-btn" type="button">Open VS Code</button>
+            <button id="agent-git-status-btn" class="mini-btn" type="button">Git Status</button>
+          </div>
+          <div id="agent-roots-summary" class="agent-roots-summary">Allowed: D:\</div>
+        </div>
+
+        <div class="hud-panel agent-card agent-env-card">
+          <div class="panel-header">
+            <span>Device Environment</span>
+            <button id="agent-env-refresh-btn" class="mini-btn" type="button">Refresh</button>
+          </div>
+          <div id="agent-env-badges" class="agent-env-badges">
+            <span class="env-badge">Detecting…</span>
+          </div>
+          <div id="agent-env-issues" class="agent-env-issues"></div>
+        </div>
+
+        <div class="hud-panel agent-card agent-compute-card">
+          <div class="panel-header">
+            <span>Local PC</span>
+            <span id="agent-pc-host" class="panel-badge">LIVE OS</span>
+          </div>
+          <div class="pc-meter-row">
+            <span>CPU</span>
+            <div class="pc-meter-track"><div id="agent-cpu-bar" class="pc-meter-fill" style="width:0%"></div></div>
+            <span id="agent-cpu-pct">--%</span>
+          </div>
+          <div class="pc-meter-row">
+            <span>RAM</span>
+            <div class="pc-meter-track"><div id="agent-mem-bar" class="pc-meter-fill" style="width:0%"></div></div>
+            <span id="agent-mem-pct">--%</span>
+          </div>
+          <div id="agent-key-pills" class="agent-key-pills">
+            <span id="pill-gemini-key" class="key-pill">Checking keys…</span>
+            <span id="pill-stt-ready" class="key-pill">Voice STT</span>
+          </div>
+        </div>
+      </aside>
+
+      <!-- Center 3D Hologram Live Call Hub -->
+      <section class="agent-holo-hub" aria-label="3D Hologram Call Core">
+        <div class="agent-holo-top">
+          <span id="agent-core-status" class="holo-call-pill" data-state="ready">● NEURAL CORE READY</span>
+          <div id="agent-holo-metric" class="agent-holo-metric">ONLINE</div>
+          <div id="agent-holo-sublabel" class="agent-holo-sublabel">ADK DEVELOPER AGENT · CLICK ORB TO TALK</div>
+        </div>
+
+        <div id="agent-holo-anchor" class="agent-holo-anchor">
+          <button
+            id="agent-orb-call-btn"
+            class="agent-orb-call-btn"
+            type="button"
+            title="Click orb to start/stop voice instruction (Ctrl+Alt+Space)"
+            aria-label="Toggle voice call with Jarvis"
+          ></button>
+        </div>
+
+        <div class="agent-holo-bottom">
+          <p id="agent-holo-subtitle" class="agent-holo-subtitle">Standing by. Press the orb or Ctrl+Alt+Space to speak.</p>
+
+          <div class="agent-call-controls">
+            <button id="agent-ptt-btn" class="agent-ptt-btn" type="button" title="Click or press Ctrl+Alt+Space">
+              <span class="ptt-dot"></span>
+              <span id="agent-ptt-label">Voice Call (Ctrl+Alt+Space)</span>
+            </button>
+          </div>
+
+          <div id="agent-scene-pills" class="agent-scene-pills" role="tablist" aria-label="3D Hologram scenes">
+            <button class="scene-pill is-active" type="button" data-agent-scene="orb">Orb</button>
+            <button class="scene-pill" type="button" data-agent-scene="servers">Servers</button>
+            <button class="scene-pill" type="button" data-agent-scene="globe">Globe</button>
+            <button class="scene-pill" type="button" data-agent-scene="revenue">Bars</button>
+            <button class="scene-pill" type="button" data-agent-scene="alert">Alert</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right Holographic Glass Agent Terminal & Chat -->
+      <div class="hud-panel agent-stage">
+        <div class="agent-stage-header">
+          <div class="agent-title-group">
+            <span class="agent-stage-title">ADK Agent</span>
+            <select id="agent-model-inline" class="agent-model-select" aria-label="Agent model">
+              <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite</option>
+              <option value="gemini-3-flash-preview">gemini-3-flash-preview</option>
+            </select>
+            <span id="agent-status-badge" class="panel-badge">READY</span>
+          </div>
+          <div class="agent-header-actions">
+            <button id="agent-expand-btn" class="icon-btn" type="button" title="Expand or collapse chat panel">⇔</button>
+            <button id="agent-stop-btn" class="icon-btn" type="button" disabled>Stop</button>
+            <button id="agent-reset-btn" class="icon-btn" type="button">New</button>
+          </div>
+        </div>
+
+        <div id="agent-feed" class="agent-feed"></div>
+
+        <form id="agent-composer-form" class="agent-composer" autocomplete="off">
+          <textarea
+            id="agent-input"
+            rows="1"
+            placeholder="Give Jarvis a dev instruction… (Enter to send, Ctrl+Alt+Space for mic)"
+            aria-label="Developer instruction for Jarvis"
+          ></textarea>
+          <div class="agent-composer-actions">
+            <button id="agent-mic-btn" class="dock-btn agent-mic-btn" type="button" title="Record voice instruction (Ctrl+Alt+Space)">Mic</button>
+            <button id="agent-send-btn" class="btn-briefing" type="submit">Send</button>
+          </div>
+        </form>
+      </div>
+    </section>
 
     <!-- 3-Column Active HUD Layout -->
     <main class="hud-grid">
@@ -185,7 +327,7 @@
       </aside>
     </main>
 
-    <!-- Bottom Command Prompt Bar -->
+    <!-- Bottom Command Prompt Bar (3D HUD / Browser mode) -->
     <footer class="bottom-dock">
       <form id="command-form" autocomplete="off">
         <span id="provider-pill" class="provider-pill">Built-in $0</span>
@@ -196,7 +338,7 @@
           aria-label="Ask Jarvis"
         />
         <button id="play-briefing-btn" class="btn-briefing" type="button">▶ Play Briefing</button>
-        <button id="mic-btn" class="dock-btn" type="button">Mic</button>
+        <button id="mic-btn" class="dock-btn" type="button" title="Voice input (Ctrl+Alt+Space in desktop)">Mic</button>
         <button class="dock-btn" type="submit">Send</button>
       </form>
     </footer>
@@ -240,8 +382,33 @@
             <input id="settings-ollama-model" type="text" placeholder="qwen2.5:7b" />
           </div>
 
+          <div id="agent-settings-section" class="agent-settings-section desktop-only">
+            <div class="agent-settings-divider">ADK Developer Agent (Desktop)</div>
+            <div class="form-field">
+              <label for="settings-agent-model">Agent Model</label>
+              <select id="settings-agent-model">
+                <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Fast, default)</option>
+                <option value="gemini-3-flash-preview">gemini-3-flash-preview (Stronger multi-step)</option>
+              </select>
+            </div>
+            <div class="form-field">
+              <label for="settings-agent-roots">Allowed Project Folders (one per line)</label>
+              <textarea id="settings-agent-roots" rows="3" placeholder="D:\"></textarea>
+            </div>
+            <div class="agent-settings-row">
+              <div class="form-field">
+                <label for="settings-agent-timeout">Command Timeout (sec)</label>
+                <input id="settings-agent-timeout" type="number" min="5" max="600" value="60" />
+              </div>
+              <label class="checkbox-field" for="settings-agent-speak">
+                <input id="settings-agent-speak" type="checkbox" checked />
+                <span>Speak short replies</span>
+              </label>
+            </div>
+          </div>
+
           <p class="modal-note">
-            Settings are saved only in your browser's localStorage. When running via <code>npm start</code>, keys placed in <code>.env</code> stay safely on your local Node server.
+            In the desktop app, API keys are encrypted using your OS keychain (Electron <code>safeStorage</code>). In browser mode, settings stay in <code>localStorage</code>. When running via <code>npm start</code>, keys placed in <code>.env</code> stay safely on your local Node server.
           </p>
 
           <div class="modal-actions">

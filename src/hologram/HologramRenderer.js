@@ -7,6 +7,12 @@ const NORMAL_RGB = {
   deep: [6, 95, 65],
 };
 
+const CALL_RGB = {
+  primary: [0, 229, 255],
+  bright: [168, 250, 255],
+  deep: [8, 84, 122],
+};
+
 const ALERT_RGB = {
   primary: [245, 158, 11],
   bright: [253, 224, 71],
@@ -32,7 +38,13 @@ export function createHologramRenderer(canvas, store) {
   let running = false;
 
   let alertMix = store.getState().theme === 'alert' ? 1 : 0;
+  let callMix = store.getState().isListening ? 1 : 0;
   let activeMix = store.getState().mode === 'active' ? 1 : 0;
+  let smoothCx = null;
+  let smoothActiveCy = null;
+  let smoothBaseY = null;
+  let smoothFov = null;
+  let smoothPadScale = null;
   let currentScene = store.getState().scene;
   let sceneWeights = {
     orb: currentScene === 'orb' ? 1 : 0,
@@ -799,6 +811,40 @@ export function createHologramRenderer(canvas, store) {
     ctx.restore();
   }
 
+  function drawVoiceWaveRings(cx, cy, radiusBase, palette, level, alpha) {
+    if (alpha <= 0.02) return;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    for (let i = 0; i < 3; i++) {
+      const phase = (time * (0.95 + level * 0.65) + i * 0.333) % 1;
+      const r = radiusBase * (0.68 + phase * (0.85 + level * 0.45));
+      const a = (1 - phase) * (0.28 + level * 0.62);
+      ctx.strokeStyle = rgba(palette.bright, a);
+      ctx.lineWidth = 1.4 + level * 1.8;
+      ctx.shadowColor = rgba(palette.primary, 0.85);
+      ctx.shadowBlur = 12;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // Equalizer radial ticks around the orb during live voice
+    const bars = 36;
+    const innerR = radiusBase * 0.78;
+    ctx.strokeStyle = rgba(palette.bright, 0.35 + level * 0.55);
+    ctx.lineWidth = 1.6;
+    for (let i = 0; i < bars; i++) {
+      const a = (i / bars) * Math.PI * 2 + time * 0.25;
+      const wave = 0.25 + 0.75 * Math.abs(Math.sin(time * 8 + i * 0.7) * Math.cos(time * 3.2 - i * 0.35));
+      const len = radiusBase * (0.04 + level * 0.22 * wave);
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(a) * innerR, cy + Math.sin(a) * innerR);
+      ctx.lineTo(cx + Math.cos(a) * (innerR + len), cy + Math.sin(a) * (innerR + len));
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
   function frame(ts) {
     if (!running) return;
     if (!lastTs) lastTs = ts;
@@ -808,9 +854,11 @@ export function createHologramRenderer(canvas, store) {
 
     const st = store.getState();
     const targetAlert = st.theme === 'alert' ? 1 : 0;
+    const targetCall = st.isListening && st.theme !== 'alert' ? 1 : 0;
     const targetActive = st.mode === 'active' ? 1 : 0;
 
     alertMix = lerp(alertMix, targetAlert, Math.min(1, dt * 4.5));
+    callMix = lerp(callMix, targetCall, Math.min(1, dt * 5.2));
     activeMix = lerp(activeMix, targetActive, Math.min(1, dt * 4.2));
     yawOffset = lerp(yawOffset, targetYaw, Math.min(1, dt * 5.0));
     pitchOffset = lerp(pitchOffset, targetPitch, Math.min(1, dt * 5.0));
@@ -832,34 +880,71 @@ export function createHologramRenderer(canvas, store) {
       globeElapsed += dt;
     }
 
+    const basePrimary = lerpRgb(NORMAL_RGB.primary, CALL_RGB.primary, callMix);
+    const baseBright = lerpRgb(NORMAL_RGB.bright, CALL_RGB.bright, callMix);
+    const baseDeep = lerpRgb(NORMAL_RGB.deep, CALL_RGB.deep, callMix);
+
     const palette = {
-      primary: lerpRgb(NORMAL_RGB.primary, ALERT_RGB.primary, alertMix),
-      bright: lerpRgb(NORMAL_RGB.bright, ALERT_RGB.bright, alertMix),
-      deep: lerpRgb(NORMAL_RGB.deep, ALERT_RGB.deep, alertMix),
+      primary: lerpRgb(basePrimary, ALERT_RGB.primary, alertMix),
+      bright: lerpRgb(baseBright, ALERT_RGB.bright, alertMix),
+      deep: lerpRgb(baseDeep, ALERT_RGB.deep, alertMix),
     };
 
     const pulse = clamp(
-      st.audioLevel * 0.9 + (st.isSpeaking ? 0.25 * Math.abs(Math.sin(time * 9)) : 0.12 * Math.sin(time * 2.1) + 0.12),
+      st.audioLevel * 0.95 +
+        (st.isListening ? 0.22 + 0.16 * Math.abs(Math.sin(time * 7)) : 0) +
+        (st.isSpeaking ? 0.25 * Math.abs(Math.sin(time * 9)) : 0.12 * Math.sin(time * 2.1) + 0.12),
       0,
       1,
     );
 
     ctx.clearRect(0, 0, width, height);
 
-    const cx = width * 0.5;
+    // Dynamic center tracking: lock dead-center on #agent-holo-anchor when in Dev Agent Hub
+    let targetCx = width * 0.5;
+    let targetActiveCy = height * 0.38;
+    let targetBaseY = height * 0.70;
+    let targetFov = Math.min(width * 0.96, height * 1.15);
+    let targetPadScale = Math.min(width * 0.33, height * 0.30);
+
+    if (typeof document !== 'undefined' && document.body?.classList.contains('is-agent-view')) {
+      const anchor = document.getElementById('agent-holo-anchor');
+      if (anchor) {
+        const rect = anchor.getBoundingClientRect();
+        if (rect.width > 120 && rect.height > 120) {
+          targetCx = rect.left + rect.width * 0.5;
+          targetActiveCy = rect.top + rect.height * 0.44;
+          targetBaseY = rect.top + rect.height * 0.84;
+          const box = Math.min(rect.width, rect.height);
+          targetFov = Math.min(box * 1.38, height * 0.98);
+          targetPadScale = Math.min(rect.width * 0.36, rect.height * 0.28);
+        }
+      }
+    }
+
+    const k = Math.min(1, dt * 7.5);
+    smoothCx = smoothCx === null ? targetCx : lerp(smoothCx, targetCx, k);
+    smoothActiveCy = smoothActiveCy === null ? targetActiveCy : lerp(smoothActiveCy, targetActiveCy, k);
+    smoothBaseY = smoothBaseY === null ? targetBaseY : lerp(smoothBaseY, targetBaseY, k);
+    smoothFov = smoothFov === null ? targetFov : lerp(smoothFov, targetFov, k);
+    smoothPadScale = smoothPadScale === null ? targetPadScale : lerp(smoothPadScale, targetPadScale, k);
+
+    const cx = smoothCx;
     const standbyCy = height * 0.48;
     const standbyScale = Math.min(width, height) * 0.24;
 
     drawStandbyCore(cx, standbyCy, standbyScale, palette, pulse, 1 - activeMix);
 
     if (activeMix > 0.01) {
-      const activeCy = height * 0.38;
-      const baseY = height * 0.70;
-      const fov = Math.min(width * 0.96, height * 1.15);
-      const padScale = Math.min(width * 0.33, height * 0.30);
+      const activeCy = smoothActiveCy;
+      const baseY = smoothBaseY;
+      const fov = smoothFov;
+      const padScale = smoothPadScale;
 
       drawProjectorBase(cx, baseY, padScale, palette, pulse, activeMix);
       drawAmbientParticles(cx, baseY, padScale, palette, activeMix);
+      const voiceRingAlpha = activeMix * Math.max(callMix, st.isSpeaking ? 0.72 : 0);
+      drawVoiceWaveRings(cx, activeCy, fov * 0.24, palette, clamp(st.audioLevel + (st.isListening ? 0.18 : 0), 0, 1), voiceRingAlpha);
       drawOrbScene(cx, activeCy, fov, palette, pulse, activeMix * sceneWeights.orb);
       drawRevenueScene(cx, activeCy, fov, palette, activeMix * sceneWeights.revenue);
       drawGlobeScene(cx, activeCy, fov, palette, activeMix * sceneWeights.globe);

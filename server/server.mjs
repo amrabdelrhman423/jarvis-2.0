@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { parseJarvisResponse } from '../src/services/aiBrain.js';
+import { DEFAULT_GEMINI_MODELS, parseJarvisResponse } from '../src/services/aiBrain.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -24,8 +24,8 @@ const MIME_TYPES = {
   '.md': 'text/markdown; charset=utf-8',
 };
 
-function loadDotEnv() {
-  const envPath = path.join(ROOT_DIR, '.env');
+export function loadDotEnv(baseDir = ROOT_DIR) {
+  const envPath = path.join(baseDir, '.env');
   if (!fs.existsSync(envPath)) return;
   try {
     const content = fs.readFileSync(envPath, 'utf8');
@@ -36,7 +36,7 @@ function loadDotEnv() {
       if (eq === -1) return;
       const key = trimmed.slice(0, eq).trim();
       const val = trimmed.slice(eq + 1).trim().replace(/^["']|["']$/g, '');
-      if (key && !(key in process.env)) {
+      if (key && val && !process.env[key]) {
         process.env[key] = val;
       }
     });
@@ -131,6 +131,7 @@ async function handleChatProxy(req, res) {
 
   try {
     let raw = '';
+    let usedModel = null;
 
     if (provider === 'gemini') {
       const apiKey = body.geminiKey || process.env.GEMINI_API_KEY || '';
@@ -138,20 +139,46 @@ async function handleChatProxy(req, res) {
         sendJson(res, 400, { ok: false, error: 'GEMINI_API_KEY is not configured' });
         return;
       }
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`;
-      const upstream = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ role: 'user', parts: [{ text: `${systemPrompt}\n\nUser: ${query}` }] }],
-          generationConfig: { temperature: 0.4, responseMimeType: 'application/json' },
-        }),
-      });
-      if (!upstream.ok) {
-        throw new Error(`Gemini HTTP ${upstream.status}`);
+
+      const preferred = body.geminiModel || process.env.GEMINI_MODEL || '';
+      const candidates = [...new Set([preferred, ...DEFAULT_GEMINI_MODELS].map((m) => String(m || '').trim().replace(/^models\//, '')).filter(Boolean))];
+      let lastErr = null;
+
+      for (let i = 0; i < candidates.length; i++) {
+        const model = candidates[i];
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+        const upstream = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ role: 'user', parts: [{ text: `${systemPrompt}\n\nUser: ${query}` }] }],
+            generationConfig: { temperature: 0.4, responseMimeType: 'application/json' },
+          }),
+        });
+        if (upstream.ok) {
+          const data = await upstream.json();
+          raw = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+          usedModel = model;
+          lastErr = null;
+          break;
+        }
+        let detail = '';
+        try {
+          const errData = await upstream.json();
+          detail = errData?.error?.message || '';
+        } catch {
+          // ignore non-JSON error bodies
+        }
+        lastErr = new Error(`Gemini HTTP ${upstream.status}${detail ? `: ${detail}` : ''}`);
+        const retryable = (upstream.status === 404 || upstream.status === 503) && i < candidates.length - 1;
+        if (!retryable) {
+          throw lastErr;
+        }
       }
-      const data = await upstream.json();
-      raw = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+
+      if (lastErr) {
+        throw lastErr;
+      }
     } else if (provider === 'groq') {
       const apiKey = body.groqKey || process.env.GROQ_API_KEY || '';
       if (!apiKey) {
@@ -205,13 +232,110 @@ async function handleChatProxy(req, res) {
     }
 
     const parsed = parseJarvisResponse(raw);
-    sendJson(res, 200, { ok: true, raw, parsed });
+    sendJson(res, 200, { ok: true, model: usedModel, raw, parsed });
   } catch (err) {
     sendJson(res, 502, { ok: false, error: err instanceof Error ? err.message : String(err) });
   }
 }
 
-function serveStaticFile(reqUrl, res) {
+async function handleTranscribe(req, res) {
+  let body;
+  try {
+    body = await readBodyJson(req, 4 * 1024 * 1024);
+  } catch (err) {
+    sendJson(res, 400, { ok: false, error: `Invalid JSON body: ${err.message}` });
+    return;
+  }
+
+  const groqKey = body.groqKey || process.env.GROQ_API_KEY || '';
+  const geminiKey = body.geminiKey || process.env.GEMINI_API_KEY || '';
+  if (!groqKey && !geminiKey) {
+    sendJson(res, 400, {
+      ok: false,
+      error: 'GROQ_API_KEY or GEMINI_API_KEY is required for desktop voice transcription (configure in AI Settings or .env).',
+    });
+    return;
+  }
+
+  const audioBase64 = typeof body.audioBase64 === 'string' ? body.audioBase64.trim() : '';
+  if (!audioBase64) {
+    sendJson(res, 400, { ok: false, error: 'Missing audio data' });
+    return;
+  }
+
+  const mimeType = typeof body.mimeType === 'string' && body.mimeType.trim() ? body.mimeType.trim() : 'audio/webm';
+  const cleanMime = mimeType.split(';')[0].trim() || 'audio/webm';
+  const ext = cleanMime.includes('ogg') ? 'ogg' : cleanMime.includes('mp4') ? 'mp4' : cleanMime.includes('wav') ? 'wav' : 'webm';
+
+  try {
+    const buffer = Buffer.from(audioBase64, 'base64');
+    if (!buffer.length) {
+      sendJson(res, 400, { ok: false, error: 'Missing audio data' });
+      return;
+    }
+
+    if (groqKey) {
+      const formData = new FormData();
+      formData.append('file', new Blob([buffer], { type: mimeType }), `speech.${ext}`);
+      formData.append('model', 'whisper-large-v3-turbo');
+
+      const upstream = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${groqKey}`,
+        },
+        body: formData,
+      });
+
+      if (!upstream.ok) {
+        throw new Error(`Groq Whisper HTTP ${upstream.status}`);
+      }
+
+      const data = await upstream.json();
+      sendJson(res, 200, { ok: true, provider: 'groq', text: data?.text || '' });
+      return;
+    }
+
+    // Fallback: transcribe via Gemini inline audio
+    const preferred = process.env.GEMINI_MODEL || '';
+    const candidates = [...new Set([preferred, ...DEFAULT_GEMINI_MODELS].map((m) => String(m || '').trim().replace(/^models\//, '')).filter(Boolean))];
+    let lastErr = null;
+    for (let i = 0; i < candidates.length; i++) {
+      const model = candidates[i];
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(geminiKey)}`;
+      const upstream = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                { text: 'Transcribe this audio verbatim. Return only the spoken words with no commentary.' },
+                { inlineData: { mimeType: cleanMime, data: audioBase64 } },
+              ],
+            },
+          ],
+          generationConfig: { temperature: 0 },
+        }),
+      });
+      if (upstream.ok) {
+        const data = await upstream.json();
+        const text = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+        sendJson(res, 200, { ok: true, provider: 'gemini', model, text: text.trim() });
+        return;
+      }
+      lastErr = new Error(`Gemini Transcribe HTTP ${upstream.status}`);
+      const retryable = (upstream.status === 404 || upstream.status === 503) && i < candidates.length - 1;
+      if (!retryable) throw lastErr;
+    }
+    throw lastErr || new Error('Gemini transcription failed');
+  } catch (err) {
+    sendJson(res, 502, { ok: false, error: err instanceof Error ? err.message : String(err) });
+  }
+}
+
+function serveStaticFile(reqUrl, res, method = 'GET') {
   let rawPath;
   try {
     rawPath = decodeURIComponent(String(reqUrl || '/').split('?')[0]);
@@ -248,7 +372,14 @@ function serveStaticFile(reqUrl, res) {
     }
     const ext = path.extname(resolved).toLowerCase();
     const contentType = MIME_TYPES[ext] || 'application/octet-stream';
-    res.writeHead(200, { 'Content-Type': contentType });
+    res.writeHead(200, {
+      'Content-Type': contentType,
+      'Content-Length': stat.size,
+    });
+    if (method === 'HEAD') {
+      res.end();
+      return;
+    }
     fs.createReadStream(resolved).pipe(res);
   });
 }
@@ -276,8 +407,13 @@ export function createAppServer() {
       return;
     }
 
+    if (method === 'POST' && pathname === '/api/transcribe') {
+      handleTranscribe(req, res);
+      return;
+    }
+
     if (method === 'GET' || method === 'HEAD') {
-      serveStaticFile(rawUrl, res);
+      serveStaticFile(rawUrl, res, method);
       return;
     }
 
@@ -291,8 +427,9 @@ const isMain = process.argv[1] && import.meta.url === pathToFileURL(path.resolve
 if (isMain) {
   loadDotEnv();
   const port = Number(process.env.PORT) || 4173;
+  const host = process.env.HOST || '127.0.0.1';
   const server = createAppServer();
-  server.listen(port, () => {
-    console.log(`Jarvis 2.0 HUD running at http://localhost:${port}`);
+  server.listen(port, host, () => {
+    console.log(`Jarvis 2.0 HUD running at http://${host}:${port}`);
   });
 }

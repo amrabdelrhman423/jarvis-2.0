@@ -1,0 +1,42 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+contextBridge.exposeInMainWorld('jarvisDesktop', {
+  isDesktop: true,
+  hotkey: 'Ctrl+Alt+J',
+  pttHotkey: 'Ctrl+Alt+Space',
+  minimize: () => ipcRenderer.send('win:minimize'),
+  toggleMaximize: () => ipcRenderer.send('win:toggle-maximize'),
+  close: () => ipcRenderer.send('win:close'),
+  isMaximized: () => ipcRenderer.invoke('win:is-maximized'),
+  onMaximizedChange: (cb) => {
+    if (typeof cb !== 'function') return () => {};
+    const handler = (_event, value) => cb(Boolean(value));
+    ipcRenderer.on('win:maximized-changed', handler);
+    return () => ipcRenderer.removeListener('win:maximized-changed', handler);
+  },
+  onVoiceToggle: (cb) => {
+    if (typeof cb !== 'function') return () => {};
+    const handler = () => cb();
+    ipcRenderer.on('voice:toggle', handler);
+    return () => ipcRenderer.removeListener('voice:toggle', handler);
+  },
+  loadAiConfig: () => ipcRenderer.invoke('config:load'),
+  saveAiConfig: (cfg) => ipcRenderer.invoke('config:save', cfg),
+  agent: {
+    send: (text) => ipcRenderer.invoke('agent:send', text),
+    approve: (id, approved) => ipcRenderer.invoke('agent:approve', { id, approved }),
+    cancel: () => ipcRenderer.invoke('agent:cancel'),
+    reset: () => ipcRenderer.invoke('agent:reset'),
+    getEnvironment: (opts) => ipcRenderer.invoke('agent:env', opts),
+    getStatus: () => ipcRenderer.invoke('agent:status'),
+    pickFolder: () => ipcRenderer.invoke('agent:pick-folder'),
+    getSettings: () => ipcRenderer.invoke('agent:settings:get'),
+    setSettings: (patch) => ipcRenderer.invoke('agent:settings:set', patch),
+    onEvent: (cb) => {
+      if (typeof cb !== 'function') return () => {};
+      const handler = (_event, payload) => cb(payload);
+      ipcRenderer.on('agent:event', handler);
+      return () => ipcRenderer.removeListener('agent:event', handler);
+    },
+  },
+});

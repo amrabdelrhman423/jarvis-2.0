@@ -3,13 +3,61 @@
   "version": "2.0.0",
   "description": "Jarvis 2.0 — 100% free (zero-billing) futuristic 3D holographic AI HUD dashboard with voice control, live briefing sequence, and Gemini/Groq/Ollama support.",
   "type": "module",
+  "main": "electron/main.mjs",
   "private": true,
   "scripts": {
     "start": "node server/server.mjs",
     "dev": "node server/server.mjs",
+    "desktop": "electron .",
+    "build:win": "electron-builder --win",
+    "build:win:dir": "electron-builder --win --dir",
+    "agent": "node scripts/agent-cli.mjs",
+    "test:agent:live": "node scripts/agent-live-check.mjs",
     "test": "node --test tests/*.test.mjs"
   },
   "engines": {
     "node": ">=20"
+  },
+  "build": {
+    "appId": "com.jarvis.hud",
+    "productName": "Jarvis 2.0",
+    "asar": true,
+    "files": [
+      "electron/**/*",
+      "server/**/*",
+      "src/**/*",
+      "index.html",
+      "!scripts/**/*",
+      "!**/.*"
+    ],
+    "win": {
+      "icon": "electron/icon.png",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    }
+  },
+  "dependencies": {
+    "@google/adk": "2.7.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0"
   }
 }

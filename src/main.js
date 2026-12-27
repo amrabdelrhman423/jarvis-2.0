@@ -1,14 +1,19 @@
 import { createJarvisStore } from './store/jarvisStore.js';
 import { createHologramRenderer } from './hologram/HologramRenderer.js';
 import { createHudRenderer } from './components/HudRenderer.js';
+import { createAgentConsole, extractSpokenSummary } from './components/AgentConsole.js';
 import { createSoundFx } from './services/soundFx.js';
 import { createVoiceService } from './services/voiceService.js';
 import { createBriefingController } from './services/briefingController.js';
 import { askJarvis } from './services/aiBrain.js';
 
 const STORAGE_KEY = 'jarvis2_ai_config_v1';
+const desktop = typeof window !== 'undefined' && window.jarvisDesktop?.isDesktop ? window.jarvisDesktop : null;
 
 function loadSavedAiConfig() {
+  if (desktop) {
+    return {};
+  }
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     return raw ? JSON.parse(raw) : {};
@@ -18,6 +23,15 @@ function loadSavedAiConfig() {
 }
 
 function persistAiConfig(config) {
+  if (desktop?.saveAiConfig) {
+    desktop.saveAiConfig(config).catch(() => {});
+    try {
+      localStorage.removeItem(STORAGE_KEY);
+    } catch {
+      // Ignore storage cleanup errors
+    }
+    return;
+  }
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(config));
   } catch {
@@ -26,9 +40,486 @@ function persistAiConfig(config) {
 }
 
 const store = createJarvisStore({ aiConfig: loadSavedAiConfig() });
+let hudView = desktop?.agent ? 'agent' : 'dashboard';
+let agentSettingsCache = {
+  roots: ['D:\\'],
+  activeCwd: 'D:\\jarvis-2.0',
+  model: 'gemini-3.5-flash-lite',
+  commandTimeoutSec: 60,
+  speakReplies: true,
+};
+let agentConsole = null;
+
+function setHudView(nextView) {
+  hudView = nextView === 'agent' && desktop?.agent ? 'agent' : 'dashboard';
+  document.body.classList.toggle('is-agent-view', hudView === 'agent');
+  document.querySelectorAll('[data-hud-view]').forEach((btn) => {
+    btn.classList.toggle('is-active', btn.dataset.hudView === hudView);
+  });
+  if (hudView === 'agent') {
+    store.wake();
+    setTimeout(() => document.getElementById('agent-input')?.focus(), 50);
+  }
+}
+
+function hydrateAgentSettingsModal(cfg) {
+  const modelEl = document.getElementById('settings-agent-model');
+  const inlineModelEl = document.getElementById('agent-model-inline');
+  const rootsEl = document.getElementById('settings-agent-roots');
+  const timeoutEl = document.getElementById('settings-agent-timeout');
+  const speakEl = document.getElementById('settings-agent-speak');
+  const cwdEl = document.getElementById('agent-cwd-display');
+  const rootsSummaryEl = document.getElementById('agent-roots-summary');
+
+  if (modelEl && cfg.model) modelEl.value = cfg.model;
+  if (inlineModelEl && cfg.model) inlineModelEl.value = cfg.model;
+  if (rootsEl && Array.isArray(cfg.roots)) rootsEl.value = cfg.roots.join('\n');
+  if (timeoutEl && cfg.commandTimeoutSec) timeoutEl.value = String(cfg.commandTimeoutSec);
+  if (speakEl && typeof cfg.speakReplies === 'boolean') speakEl.checked = cfg.speakReplies;
+  if (cwdEl) {
+    const dir = cfg.activeCwd || cfg.roots?.[0] || 'D:\\';
+    cwdEl.textContent = dir;
+    cwdEl.title = dir;
+  }
+  if (rootsSummaryEl && Array.isArray(cfg.roots)) {
+    rootsSummaryEl.textContent = `Allowed: ${cfg.roots.join(', ')}`;
+    rootsSummaryEl.title = cfg.roots.join('\n');
+  }
+}
+
+function renderKeyStatus(status) {
+  const geminiPill = document.getElementById('pill-gemini-key');
+  const sttPill = document.getElementById('pill-stt-ready');
+  if (geminiPill) {
+    if (status?.hasGeminiKey) {
+      geminiPill.textContent = 'Gemini Key ✓';
+      geminiPill.className = 'key-pill is-ok';
+      geminiPill.onclick = null;
+    } else {
+      geminiPill.textContent = 'Add Gemini Key';
+      geminiPill.className = 'key-pill is-warn';
+      geminiPill.onclick = () => store.setSettingsOpen(true);
+    }
+  }
+  if (sttPill) {
+    if (status?.hasGroqKey) {
+      sttPill.textContent = 'STT: Groq Whisper ✓';
+      sttPill.className = 'key-pill is-ok';
+    } else if (status?.hasGeminiKey) {
+      sttPill.textContent = 'STT: Gemini Audio ✓';
+      sttPill.className = 'key-pill is-ok';
+    } else {
+      sttPill.textContent = 'STT: Needs Key';
+      sttPill.className = 'key-pill is-warn';
+    }
+  }
+}
+
+function renderEnvPanel(env) {
+  const badgesEl = document.getElementById('agent-env-badges');
+  const issuesEl = document.getElementById('agent-env-issues');
+  if (!env) return;
+
+  if (badgesEl) {
+    const badges = [];
+    if (env.runtimes?.node) badges.push(`Node ${env.runtimes.node}`);
+    if (env.runtimes?.python) badges.push(`Python ${env.runtimes.python}`);
+    if (env.runtimes?.java) badges.push(`Java ${env.runtimes.java}`);
+    if (env.runtimes?.dart) badges.push(`Dart ${env.runtimes.dart}`);
+    if (env.runtimes?.flutter) badges.push('Flutter ✓');
+    if (env.shell?.powershellVersion) {
+      badges.push(`PS ${env.shell.powershellVersion.split('.').slice(0, 2).join('.')}`);
+    }
+    if (env.tools?.git) badges.push(`Git ${env.tools.git}`);
+    if (env.tools?.docker) badges.push('Docker ✓');
+    if (env.tools?.ollama) badges.push(`Ollama (${env.ollamaModels?.length || 0})`);
+    if (env.tools?.vscode) badges.push('VS Code ✓');
+    if (env.tools?.adb) badges.push('ADB ✓');
+
+    badgesEl.innerHTML = badges
+      .map((b) => `<span class="env-badge">${String(b).replace(/</g, '&lt;')}</span>`)
+      .join('');
+  }
+
+  if (issuesEl) {
+    const list = Array.isArray(env.issues) ? env.issues.slice(0, 3) : [];
+    issuesEl.innerHTML = list
+      .map((msg) => `<div class="env-issue-item">⚠ ${String(msg).replace(/</g, '&lt;')}</div>`)
+      .join('');
+  }
+}
+
+function syncAgentHoloReadout({ pill, state, metric, sublabel, subtitle }) {
+  const pillEl = document.getElementById('agent-core-status');
+  const metricEl = document.getElementById('agent-holo-metric');
+  const subEl = document.getElementById('agent-holo-sublabel');
+  const captionEl = document.getElementById('agent-holo-subtitle');
+  if (pillEl && pill) pillEl.textContent = pill;
+  if (pillEl && state) pillEl.dataset.state = state;
+  if (metricEl && metric) metricEl.textContent = metric;
+  if (subEl && sublabel) subEl.textContent = sublabel;
+  if (captionEl && subtitle) captionEl.textContent = subtitle;
+}
+
+function syncAgentScenePills(activeScene) {
+  document.querySelectorAll('[data-agent-scene]').forEach((btn) => {
+    btn.classList.toggle('is-active', btn.dataset.agentScene === activeScene);
+  });
+}
+
+function syncVoiceUiState(voiceState) {
+  const pttBtn = document.getElementById('agent-ptt-btn');
+  const pttLabel = document.getElementById('agent-ptt-label');
+  const orbCallBtn = document.getElementById('agent-orb-call-btn');
+  const micBtn = document.getElementById('agent-mic-btn');
+
+  const listening = voiceState === 'listening';
+  const transcribing = voiceState === 'transcribing';
+
+  [pttBtn, micBtn, orbCallBtn].forEach((el) => {
+    if (!el) return;
+    el.classList.toggle('is-listening', listening);
+    el.classList.toggle('is-transcribing', transcribing);
+  });
+
+  if (pttLabel) {
+    pttLabel.textContent = listening
+      ? 'Live Call · Click or Ctrl+Alt+Space to Send'
+      : transcribing
+        ? 'Transcribing Voice…'
+        : 'Voice Call (Ctrl+Alt+Space)';
+  }
+  if (micBtn) {
+    micBtn.textContent = listening ? '● Stop' : transcribing ? '…' : 'Mic';
+  }
+
+  if (listening) {
+    store.setScene('orb', { theme: 'normal' });
+    syncAgentScenePills('orb');
+    syncAgentHoloReadout({
+      pill: '● LIVE CALL · LISTENING',
+      state: 'listening',
+      metric: 'LISTENING',
+      sublabel: 'SPEAK NOW · CLICK ORB TO SEND',
+      subtitle: 'Listening to your voice…',
+    });
+  } else if (transcribing) {
+    syncAgentHoloReadout({
+      pill: '● TRANSCRIBING AUDIO',
+      state: 'busy',
+      metric: 'DECODING',
+      sublabel: 'SPEECH TO INSTRUCTION',
+      subtitle: 'Transcribing your voice instruction…',
+    });
+  }
+}
+
+function triggerVoiceToggle() {
+  voice.toggleListening({
+    onResult: (transcript) => handleQuery(transcript),
+    onError: (msg) => {
+      store.addLog('MIC', msg, 'warn');
+      store.setSubtitle(msg);
+      if (hudView === 'agent') {
+        agentConsole?.handleEvent({ type: 'error', message: msg });
+      }
+    },
+    onStateChange: syncVoiceUiState,
+  });
+}
+
+if (desktop) {
+  document.body.classList.add('is-desktop');
+  desktop
+    .loadAiConfig()
+    .then((cfg) => {
+      if (cfg && typeof cfg === 'object') {
+        store.setAiConfig(cfg);
+        if (cfg.agent) {
+          agentSettingsCache = { ...agentSettingsCache, ...cfg.agent };
+          hydrateAgentSettingsModal(agentSettingsCache);
+        }
+      }
+    })
+    .catch(() => {});
+
+  const updateMaxGlyphs = (isMax) => {
+    document.querySelectorAll('[data-win-action="maximize"]').forEach((btn) => {
+      btn.textContent = isMax ? '❐' : '□';
+      btn.title = isMax ? 'Restore' : 'Maximize';
+    });
+  };
+
+  desktop.isMaximized?.().then(updateMaxGlyphs).catch(() => {});
+  desktop.onMaximizedChange?.(updateMaxGlyphs);
+
+  document.querySelectorAll('[data-win-action]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const action = btn.dataset.winAction;
+      if (action === 'minimize') desktop.minimize?.();
+      else if (action === 'maximize') desktop.toggleMaximize?.();
+      else if (action === 'close') desktop.close?.();
+    });
+  });
+
+  document.querySelectorAll('[data-hud-view]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      setHudView(btn.dataset.hudView);
+    });
+  });
+
+  setHudView('agent');
+}
 const sfx = createSoundFx(store);
 const voice = createVoiceService(store);
 const briefing = createBriefingController({ store, voice, sfx });
+
+if (desktop?.agent) {
+  agentConsole = createAgentConsole({
+    feedEl: document.getElementById('agent-feed'),
+    statusEl: document.getElementById('agent-status-badge'),
+    coreStatusEl: null,
+    stopBtnEl: document.getElementById('agent-stop-btn'),
+    resetBtnEl: document.getElementById('agent-reset-btn'),
+    onApprove: (id, approved) => {
+      desktop.agent.approve(id, approved).catch(() => {});
+      store.addLog('AGENT', `${approved ? 'Approved' : 'Denied'} pending action`, approved ? 'ok' : 'warn');
+    },
+    onCancel: () => {
+      desktop.agent.cancel().catch(() => {});
+    },
+    onReset: () => {
+      desktop.agent.reset().catch(() => {});
+    },
+    onQuickPrompt: (promptText) => {
+      handleQuery(promptText);
+    },
+  });
+
+  const refreshStatus = () => {
+    desktop.agent
+      .getStatus?.()
+      .then((status) => {
+        if (!status) return;
+        agentSettingsCache = { ...agentSettingsCache, ...status };
+        hydrateAgentSettingsModal(agentSettingsCache);
+        renderKeyStatus(status);
+      })
+      .catch(() => {});
+  };
+
+  const refreshEnv = (force = false) => {
+    const badgesEl = document.getElementById('agent-env-badges');
+    if (force && badgesEl) {
+      badgesEl.innerHTML = '<span class="env-badge">Probing…</span>';
+    }
+    desktop.agent
+      .getEnvironment({ force })
+      .then((env) => {
+        if (env) {
+          renderEnvPanel(env);
+          if (env.summary) store.addLog('ENV_PROBE', env.summary, 'ok');
+        }
+      })
+      .catch(() => {});
+  };
+
+  refreshStatus();
+  refreshEnv(false);
+
+  document.getElementById('agent-ptt-btn')?.addEventListener('click', triggerVoiceToggle);
+  document.getElementById('agent-orb-call-btn')?.addEventListener('click', triggerVoiceToggle);
+  document.getElementById('agent-mic-btn')?.addEventListener('click', triggerVoiceToggle);
+  document.getElementById('agent-env-refresh-btn')?.addEventListener('click', () => refreshEnv(true));
+
+  document.getElementById('agent-expand-btn')?.addEventListener('click', () => {
+    document.body.classList.toggle('is-chat-expanded');
+  });
+
+  document.getElementById('agent-scene-pills')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-agent-scene]');
+    if (!btn) return;
+    const scene = btn.dataset.agentScene;
+    store.setScene(scene, { theme: scene === 'alert' ? 'alert' : 'normal' });
+    syncAgentScenePills(scene);
+    sfx.playSceneSwitch();
+  });
+
+  document.getElementById('agent-pick-folder-btn')?.addEventListener('click', async () => {
+    const res = await desktop.agent.pickFolder?.();
+    if (res && !res.canceled && res.settings) {
+      agentSettingsCache = { ...agentSettingsCache, ...res.settings };
+      hydrateAgentSettingsModal(agentSettingsCache);
+      store.addLog('WORKSPACE', `Active folder: ${res.path}`, 'ok');
+    }
+  });
+
+  document.getElementById('agent-open-vscode-btn')?.addEventListener('click', () => {
+    const dir = agentSettingsCache.activeCwd || agentSettingsCache.roots?.[0] || 'D:\\';
+    handleQuery(`Open ${dir} in VS Code.`);
+  });
+
+  document.getElementById('agent-git-status-btn')?.addEventListener('click', () => {
+    handleQuery('Check git status in the active project folder.');
+  });
+
+  document.getElementById('agent-model-inline')?.addEventListener('change', async (e) => {
+    const nextModel = e.target.value;
+    const saved = await desktop.agent.setSettings({ model: nextModel }).catch(() => null);
+    if (saved) {
+      agentSettingsCache = { ...agentSettingsCache, ...saved };
+      hydrateAgentSettingsModal(agentSettingsCache);
+      store.addLog('AGENT_MODEL', `Switched to ${nextModel}`, 'ok');
+    }
+  });
+
+  const agentInputEl = document.getElementById('agent-input');
+  const autoSizeInput = () => {
+    if (!agentInputEl) return;
+    agentInputEl.style.height = 'auto';
+    agentInputEl.style.height = `${Math.min(140, Math.max(40, agentInputEl.scrollHeight))}px`;
+  };
+  agentInputEl?.addEventListener('input', autoSizeInput);
+  agentInputEl?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      document.getElementById('agent-composer-form')?.requestSubmit();
+    }
+  });
+
+  document.getElementById('agent-composer-form')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    if (!agentInputEl) return;
+    const text = agentInputEl.value;
+    agentInputEl.value = '';
+    autoSizeInput();
+    handleQuery(text);
+  });
+
+  desktop.agent.onEvent((ev) => {
+    if (!ev) return;
+    if (ev.type === 'hud_scene') {
+      const targetScene = ev.scene || 'orb';
+      store.setScene(targetScene, {
+        metric: ev.metric || undefined,
+        subtitle: ev.subtitle || undefined,
+      });
+      syncAgentScenePills(targetScene);
+      syncAgentHoloReadout({
+        metric: ev.metric || targetScene.toUpperCase(),
+        subtitle: ev.subtitle || undefined,
+      });
+      sfx.playSceneSwitch();
+      return;
+    }
+
+    agentConsole.handleEvent(ev);
+
+    if (ev.type === 'tool_call') {
+      const scene = ev.name === 'run_terminal_command' ? 'servers' : 'orb';
+      store.setScene(scene, {
+        theme: 'normal',
+        metric: ev.name === 'run_terminal_command' ? 'EXEC' : 'TOOL',
+        sublabel: String(ev.name || 'TOOL').toUpperCase(),
+      });
+      syncAgentScenePills(scene);
+      syncAgentHoloReadout({
+        pill: `● EXECUTING · ${String(ev.name || 'TOOL').toUpperCase()}`,
+        state: 'busy',
+        metric: ev.name === 'run_terminal_command' ? 'EXEC' : 'TOOL',
+        sublabel: String(ev.name || 'TOOL').toUpperCase(),
+        subtitle: `Running ${ev.name}…`,
+      });
+      store.addLog('ADK_TOOL', ev.name, 'info');
+    } else if (ev.type === 'approval_request') {
+      store.setScene('alert', {
+        theme: 'alert',
+        metric: 'APPROVE?',
+        sublabel: String(ev.tool || 'ACTION').toUpperCase(),
+        subtitle: `Approval needed: ${ev.summary || ev.tool}`,
+      });
+      syncAgentScenePills('alert');
+      syncAgentHoloReadout({
+        pill: '⚠ APPROVAL REQUIRED',
+        state: 'busy',
+        metric: 'APPROVE?',
+        sublabel: String(ev.tool || 'ACTION').toUpperCase(),
+        subtitle: `Confirm: ${ev.summary || ev.tool}`,
+      });
+      sfx.playAlert();
+      store.addLog('APPROVAL', ev.summary || ev.tool, 'warn');
+    } else if (ev.type === 'approval_resolved') {
+      const scene = ev.approved ? 'servers' : 'orb';
+      store.setScene(scene, {
+        theme: 'normal',
+        metric: ev.approved ? 'RUNNING' : 'DENIED',
+        sublabel: ev.approved ? 'USER APPROVED' : 'USER DENIED',
+      });
+      syncAgentScenePills(scene);
+      syncAgentHoloReadout({
+        pill: ev.approved ? '● APPROVED · EXECUTING' : '● ACTION DENIED',
+        state: ev.approved ? 'busy' : 'ready',
+        metric: ev.approved ? 'RUNNING' : 'DENIED',
+        sublabel: ev.approved ? 'USER APPROVED' : 'USER DENIED',
+      });
+    } else if (ev.type === 'text') {
+      const summary = extractSpokenSummary(ev.text);
+      store.setScene('orb', {
+        theme: 'normal',
+        metric: 'READY',
+        sublabel: 'ADK DEVELOPER AGENT',
+        subtitle: summary || ev.text.slice(0, 180),
+      });
+      syncAgentScenePills('orb');
+      syncAgentHoloReadout({
+        pill: '● NEURAL CORE READY',
+        state: 'ready',
+        metric: 'ONLINE',
+        sublabel: `ADK · ${String(agentSettingsCache.model || 'GEMINI').toUpperCase()}`,
+        subtitle: summary || ev.text.slice(0, 180),
+      });
+      sfx.playSceneSwitch();
+      if (agentSettingsCache.speakReplies && summary) {
+        voice.speak(summary);
+      }
+    } else if (ev.type === 'error') {
+      store.setScene('alert', {
+        theme: 'alert',
+        metric: 'ERROR',
+        sublabel: 'AGENT ERROR',
+        subtitle: ev.message || 'Agent error',
+      });
+      syncAgentScenePills('alert');
+      syncAgentHoloReadout({
+        pill: '⚠ AGENT ERROR',
+        state: 'busy',
+        metric: 'ERROR',
+        sublabel: 'CHECK DETAILS IN CONSOLE',
+        subtitle: ev.message || 'Agent error',
+      });
+      sfx.playAlert();
+      store.addLog('ADK_ERR', ev.message || 'Agent error', 'alert');
+    } else if (ev.type === 'reset') {
+      store.setScene('orb', { theme: 'normal' });
+      syncAgentScenePills('orb');
+      syncAgentHoloReadout({
+        pill: '● NEURAL CORE READY',
+        state: 'ready',
+        metric: 'ONLINE',
+        sublabel: 'ADK DEVELOPER AGENT · CLICK ORB TO TALK',
+        subtitle: 'New session ready. Press the orb or Ctrl+Alt+Space to speak.',
+      });
+    }
+  });
+
+  desktop.onVoiceToggle?.(() => {
+    setHudView('agent');
+    triggerVoiceToggle();
+  });
+
+  // Expose status refresh for settings save
+  window.__JARVIS_REFRESH_STATUS__ = refreshStatus;
+}
 
 const canvas = document.getElementById('hologram-canvas');
 const hologram = createHologramRenderer(canvas, store);
@@ -43,6 +534,29 @@ async function handleQuery(rawText) {
   briefing.cancel();
   store.wake();
   store.addLog('USER', query, 'info');
+
+  if (hudView === 'agent' && desktop?.agent) {
+    agentConsole?.addUserMessage(query);
+    store.setScene('orb', {
+      theme: 'normal',
+      metric: 'THINKING',
+      sublabel: 'ADK DEVELOPER AGENT',
+      subtitle: query,
+    });
+    syncAgentScenePills('orb');
+    syncAgentHoloReadout({
+      pill: '● NEURAL PROCESSING',
+      state: 'busy',
+      metric: 'THINKING',
+      sublabel: 'ANALYZING INSTRUCTION',
+      subtitle: query,
+    });
+    const res = await desktop.agent.send(query);
+    if (res && res.ok === false && res.error) {
+      agentConsole?.handleEvent({ type: 'error', message: res.error });
+    }
+    return;
+  }
 
   const st = store.getState();
   const reply = await askJarvis(query, st, st.aiConfig);
@@ -120,6 +634,16 @@ async function pollMetrics() {
           uptimeSec: data.uptime,
           source: 'local-os',
         });
+        const cpuBar = document.getElementById('agent-cpu-bar');
+        const memBar = document.getElementById('agent-mem-bar');
+        const cpuPct = document.getElementById('agent-cpu-pct');
+        const memPct = document.getElementById('agent-mem-pct');
+        const pcHost = document.getElementById('agent-pc-host');
+        if (cpuBar) cpuBar.style.width = `${data.cpu}%`;
+        if (memBar) memBar.style.width = `${data.mem}%`;
+        if (cpuPct) cpuPct.textContent = `${data.cpu}%`;
+        if (memPct) memPct.textContent = `${data.mem}%`;
+        if (pcHost && data.hostname) pcHost.textContent = data.hostname;
         return;
       }
     } catch {
@@ -216,11 +740,7 @@ document.getElementById('command-form')?.addEventListener('submit', (e) => {
 });
 
 document.getElementById('mic-btn')?.addEventListener('click', () => {
-  if (store.getState().isListening) {
-    voice.stopListening();
-    return;
-  }
-  voice.startListening({
+  voice.toggleListening({
     onResult: (transcript) => handleQuery(transcript),
     onError: (msg) => {
       store.addLog('MIC', msg, 'warn');
@@ -231,6 +751,9 @@ document.getElementById('mic-btn')?.addEventListener('click', () => {
 
 // Settings modal bindings
 document.getElementById('settings-btn')?.addEventListener('click', () => {
+  if (desktop?.agent) {
+    hydrateAgentSettingsModal(agentSettingsCache);
+  }
   store.setSettingsOpen(true);
 });
 document.getElementById('settings-close-btn')?.addEventListener('click', () => {
@@ -255,6 +778,31 @@ document.getElementById('settings-form')?.addEventListener('submit', (e) => {
   };
   store.setAiConfig(nextConfig);
   persistAiConfig(nextConfig);
+
+  if (desktop?.agent) {
+    const rootsRaw = document.getElementById('settings-agent-roots')?.value || '';
+    const roots = rootsRaw
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const agentPatch = {
+      model: document.getElementById('settings-agent-model')?.value || 'gemini-3.5-flash-lite',
+      roots: roots.length ? roots : ['D:\\'],
+      commandTimeoutSec: Number(document.getElementById('settings-agent-timeout')?.value) || 60,
+      speakReplies: Boolean(document.getElementById('settings-agent-speak')?.checked),
+    };
+    desktop.agent
+      .setSettings(agentPatch)
+      .then((saved) => {
+        if (saved) {
+          agentSettingsCache = { ...agentSettingsCache, ...saved };
+          hydrateAgentSettingsModal(agentSettingsCache);
+        }
+        window.__JARVIS_REFRESH_STATUS__?.();
+      })
+      .catch(() => {});
+  }
+
   store.setSettingsOpen(false);
   store.addLog('AI_CFG', `Switched engine to ${nextConfig.provider}`, 'ok');
 });

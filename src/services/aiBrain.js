@@ -1,6 +1,7 @@
 import { formatINR } from '../data/mockTelemetry.js';
 
 export const VALID_SCENES = ['orb', 'revenue', 'globe', 'servers', 'alert'];
+export const DEFAULT_GEMINI_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3-flash-preview'];
 
 function normalizeScene(scene) {
   const clean = String(scene || '').toLowerCase().trim();
@@ -252,8 +253,21 @@ async function callProxyChat(query, state, aiConfig, fetchImpl) {
     }),
   });
   if (!res.ok) {
-    const errBody = await res.text().catch(() => '');
-    throw new Error(`Proxy error ${res.status}: ${errBody || res.statusText}`);
+    const errText = await res.text().catch(() => '');
+    let errMsg = `Proxy error ${res.status}: ${errText || res.statusText}`;
+    let fromProxy = false;
+    try {
+      const errJson = JSON.parse(errText);
+      if (errJson && errJson.ok === false && typeof errJson.error === 'string') {
+        errMsg = errJson.error;
+        fromProxy = true;
+      }
+    } catch {
+      // Non-JSON response means proxy endpoint is likely unavailable (e.g. static host)
+    }
+    const err = new Error(errMsg);
+    if (fromProxy) err.fromProxy = true;
+    throw err;
   }
   const data = await res.json();
   if (data && data.parsed) {
@@ -266,19 +280,41 @@ async function callDirectProvider(query, state, aiConfig, fetchImpl) {
   const systemPrompt = buildSystemPrompt(state);
   if (aiConfig.provider === 'gemini') {
     if (!aiConfig.geminiKey) throw new Error('Gemini free API key is missing');
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(aiConfig.geminiKey)}`;
-    const res = await fetchImpl(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [{ role: 'user', parts: [{ text: `${systemPrompt}\n\nUser: ${query}` }] }],
-        generationConfig: { temperature: 0.4, responseMimeType: 'application/json' },
-      }),
-    });
-    if (!res.ok) throw new Error(`Gemini HTTP ${res.status}`);
-    const data = await res.json();
-    const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-    return { ...parseJarvisResponse(raw), command: null, source: 'gemini' };
+    const preferred = String(aiConfig.geminiModel || '').trim().replace(/^models\//, '');
+    const candidates = [...new Set([preferred, ...DEFAULT_GEMINI_MODELS].map((m) => String(m || '').trim().replace(/^models\//, '')).filter(Boolean))];
+    let lastErr = null;
+
+    for (let i = 0; i < candidates.length; i++) {
+      const model = candidates[i];
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(aiConfig.geminiKey)}`;
+      const res = await fetchImpl(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [{ text: `${systemPrompt}\n\nUser: ${query}` }] }],
+          generationConfig: { temperature: 0.4, responseMimeType: 'application/json' },
+        }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+        return { ...parseJarvisResponse(raw), command: null, source: 'gemini', model };
+      }
+      let detail = '';
+      try {
+        const errData = await res.json();
+        detail = errData?.error?.message || '';
+      } catch {
+        // ignore non-JSON error bodies
+      }
+      lastErr = new Error(`Gemini HTTP ${res.status}${detail ? `: ${detail}` : ''}`);
+      const retryable = (res.status === 404 || res.status === 503) && i < candidates.length - 1;
+      if (!retryable) {
+        throw lastErr;
+      }
+    }
+
+    throw lastErr || new Error('Gemini request failed');
   }
 
   if (aiConfig.provider === 'groq') {
@@ -342,7 +378,15 @@ export async function askJarvis(query, state, aiConfig = {}, fetchImpl = globalT
   if (isHttpOrigin) {
     try {
       return await callProxyChat(query, state, aiConfig, fetchImpl);
-    } catch {
+    } catch (err) {
+      if (err && err.fromProxy) {
+        const fallback = runBuiltinEngine(query, state);
+        return {
+          ...fallback,
+          source: 'builtin-fallback',
+          fallbackReason: err instanceof Error ? err.message : String(err),
+        };
+      }
       // Fall through to direct browser fetch (useful for static hosting / direct Ollama)
     }
   }

@@ -39,6 +39,47 @@ test('server serves index.html, /api/metrics JSON, and blocks path traversal', a
 
     const traversalStatus = await rawGetStatus(port, '/%2e%2e/package.json');
     assert.ok(traversalStatus === 403 || traversalStatus === 404);
+
+    // HEAD / should return 200 with Content-Length and empty body
+    const headResult = await new Promise((resolve, reject) => {
+      const req = http.request({ host: '127.0.0.1', port, path: '/', method: 'HEAD' }, (res) => {
+        let bodyLen = 0;
+        res.on('data', (chunk) => {
+          bodyLen += chunk.length;
+        });
+        res.on('end', () => resolve({
+          status: res.statusCode,
+          contentLength: Number(res.headers['content-length']),
+          bodyLen,
+        }));
+      });
+      req.on('error', reject);
+      req.end();
+    });
+    assert.equal(headResult.status, 200);
+    assert.ok(headResult.contentLength > 0);
+    assert.equal(headResult.bodyLen, 0);
+
+    // POST /api/transcribe should reject missing Groq key or audio
+    const noKeyRes = await fetch(`${baseUrl}/api/transcribe`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ audioBase64: 'AAAA', mimeType: 'audio/webm' }),
+    });
+    assert.equal(noKeyRes.status, 400);
+    const noKeyBody = await noKeyRes.json();
+    assert.equal(noKeyBody.ok, false);
+    assert.match(noKeyBody.error, /GROQ_API_KEY/i);
+
+    const noAudioRes = await fetch(`${baseUrl}/api/transcribe`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ groqKey: 'gsk_test_only', mimeType: 'audio/webm' }),
+    });
+    assert.equal(noAudioRes.status, 400);
+    const noAudioBody = await noAudioRes.json();
+    assert.equal(noAudioBody.ok, false);
+    assert.match(noAudioBody.error, /audio/i);
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }

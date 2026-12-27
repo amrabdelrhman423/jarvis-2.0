@@ -9,7 +9,14 @@ export function createVoiceService(store) {
       ? window.SpeechRecognition || window.webkitSpeechRecognition || null
       : null;
 
+  const isDesktop = typeof window !== 'undefined' && Boolean(window.jarvisDesktop?.isDesktop);
   let recognition = null;
+  let mediaRecorder = null;
+  let mediaStream = null;
+  let micAudioCtx = null;
+  let micMeterTimer = null;
+  let recordChunks = [];
+  let recordTimeout = null;
   let pulseTimer = null;
 
   function stopPulse() {
@@ -88,7 +95,7 @@ export function createVoiceService(store) {
         synth.speak(utterance);
 
         // Safety fallback in case a headless browser never fires onend
-        const estMs = Math.min(8000, Math.max(1200, clean.length * 75));
+        const estMs = Math.min(30000, Math.max(2500, clean.length * 85));
         setTimeout(done, estMs);
       } catch {
         done();
@@ -96,7 +103,186 @@ export function createVoiceService(store) {
     });
   }
 
-  function startListening({ onResult, onError }) {
+  function cleanupMediaRecorder() {
+    if (recordTimeout !== null) {
+      clearTimeout(recordTimeout);
+      recordTimeout = null;
+    }
+    if (micMeterTimer !== null) {
+      clearInterval(micMeterTimer);
+      micMeterTimer = null;
+    }
+    if (micAudioCtx) {
+      try {
+        micAudioCtx.close().catch(() => {});
+      } catch {
+        // Ignore audio context close errors
+      }
+      micAudioCtx = null;
+    }
+    store.setAudioLevel(0);
+    if (mediaStream) {
+      try {
+        mediaStream.getTracks().forEach((track) => track.stop());
+      } catch {
+        // Ignore track stop errors
+      }
+      mediaStream = null;
+    }
+    mediaRecorder = null;
+    recordChunks = [];
+  }
+
+  function startMicLevelMeter(stream) {
+    const AudioCtx = globalThis.AudioContext || globalThis.webkitAudioContext;
+    if (!AudioCtx) return;
+    try {
+      micAudioCtx = new AudioCtx();
+      const source = micAudioCtx.createMediaStreamSource(stream);
+      const analyser = micAudioCtx.createAnalyser();
+      analyser.fftSize = 256;
+      source.connect(analyser);
+      const data = new Uint8Array(analyser.frequencyBinCount);
+      micMeterTimer = setInterval(() => {
+        analyser.getByteTimeDomainData(data);
+        let sumSq = 0;
+        for (let i = 0; i < data.length; i++) {
+          const norm = (data[i] - 128) / 128;
+          sumSq += norm * norm;
+        }
+        const rms = Math.sqrt(sumSq / data.length);
+        const level = Math.min(1, Math.max(0.08, rms * 4.2));
+        store.setAudioLevel(level);
+      }, 40);
+    } catch {
+      // Fallback gracefully if Web Audio analyser cannot attach
+    }
+  }
+
+  function blobToBase64(blob) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        const result = typeof reader.result === 'string' ? reader.result : '';
+        const comma = result.indexOf(',');
+        resolve(comma >= 0 ? result.slice(comma + 1) : result);
+      };
+      reader.onerror = () => reject(reader.error || new Error('Failed to read audio recording'));
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  function startDesktopListening({ onResult, onError, onStateChange }) {
+    if (!navigator?.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      if (onError) onError('Microphone recording is unavailable in this desktop environment.');
+      return false;
+    }
+
+    stopListening();
+    store.setListening(true);
+    onStateChange?.('listening');
+
+    navigator.mediaDevices
+      .getUserMedia({ audio: true })
+      .then((stream) => {
+        // Guard against user stopping while permission prompt was open
+        if (!store.getState().isListening) {
+          stream.getTracks().forEach((track) => track.stop());
+          return;
+        }
+
+        mediaStream = stream;
+        startMicLevelMeter(stream);
+        recordChunks = [];
+        const preferredMime =
+          typeof MediaRecorder.isTypeSupported === 'function' && MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+            ? 'audio/webm;codecs=opus'
+            : typeof MediaRecorder.isTypeSupported === 'function' && MediaRecorder.isTypeSupported('audio/webm')
+              ? 'audio/webm'
+              : '';
+
+        mediaRecorder = preferredMime ? new MediaRecorder(stream, { mimeType: preferredMime }) : new MediaRecorder(stream);
+
+        mediaRecorder.ondataavailable = (event) => {
+          if (event.data && event.data.size > 0) {
+            recordChunks.push(event.data);
+          }
+        };
+
+        mediaRecorder.onerror = () => {
+          cleanupMediaRecorder();
+          store.setListening(false);
+          onStateChange?.('idle');
+          if (onError) onError('Desktop microphone recording failed.');
+        };
+
+        mediaRecorder.onstop = async () => {
+          const mimeType = mediaRecorder?.mimeType || preferredMime || 'audio/webm';
+          const chunks = recordChunks.slice();
+          cleanupMediaRecorder();
+          store.setListening(false);
+
+          if (!chunks.length) {
+            onStateChange?.('idle');
+            if (onError) onError('No audio captured. Please try again.');
+            return;
+          }
+
+          onStateChange?.('transcribing');
+          try {
+            const blob = new Blob(chunks, { type: mimeType });
+            const audioBase64 = await blobToBase64(blob);
+            const groqKey = store.getState().aiConfig?.groqKey || '';
+            const geminiKey = store.getState().aiConfig?.geminiKey || '';
+            const res = await fetch('/api/transcribe', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ audioBase64, mimeType, groqKey, geminiKey }),
+            });
+            const data = await res.json().catch(() => ({}));
+            onStateChange?.('idle');
+            if (!res.ok || !data.ok) {
+              if (onError) onError(data?.error || `Transcription failed (HTTP ${res.status})`);
+              return;
+            }
+            const transcript = String(data.text || '').trim();
+            if (transcript && onResult) {
+              onResult(transcript);
+            } else if (onError) {
+              onError('No speech detected.');
+            }
+          } catch (err) {
+            onStateChange?.('idle');
+            if (onError) onError(err instanceof Error ? err.message : 'Transcription request failed.');
+          }
+        };
+
+        mediaRecorder.start();
+        recordTimeout = setTimeout(() => {
+          if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+            try {
+              mediaRecorder.stop();
+            } catch {
+              // Ignore stop errors
+            }
+          }
+        }, 12000);
+      })
+      .catch((err) => {
+        cleanupMediaRecorder();
+        store.setListening(false);
+        onStateChange?.('idle');
+        if (onError) onError(`Mic error: ${err?.message || 'permission denied'}`);
+      });
+
+    return true;
+  }
+
+  function startListening({ onResult, onError, onStateChange }) {
+    if (isDesktop) {
+      return startDesktopListening({ onResult, onError, onStateChange });
+    }
+
     if (!SpeechRec) {
       if (onError) onError('Voice input needs Chrome or Edge (Web Speech API unavailable).');
       return false;
@@ -131,6 +317,18 @@ export function createVoiceService(store) {
   }
 
   function stopListening() {
+    if (mediaRecorder) {
+      if (mediaRecorder.state !== 'inactive') {
+        try {
+          mediaRecorder.stop();
+        } catch {
+          cleanupMediaRecorder();
+          store.setListening(false);
+        }
+        return;
+      }
+      cleanupMediaRecorder();
+    }
     if (recognition) {
       try {
         recognition.stop();
@@ -142,12 +340,23 @@ export function createVoiceService(store) {
     store.setListening(false);
   }
 
+  function toggleListening({ onResult, onError, onStateChange }) {
+    if (store.getState().isListening) {
+      stopListening();
+      return false;
+    }
+    return startListening({ onResult, onError, onStateChange });
+  }
+
   return {
     speak,
     cancelSpeech,
     startListening,
     stopListening,
-    isSttSupported: Boolean(SpeechRec),
+    toggleListening,
+    isSttSupported: isDesktop
+      ? Boolean(typeof navigator !== 'undefined' && navigator?.mediaDevices?.getUserMedia && typeof MediaRecorder !== 'undefined')
+      : Boolean(SpeechRec),
     isTtsSupported: Boolean(synth),
   };
 }
