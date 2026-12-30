@@ -5,6 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createAppServer, setRuntimeOptions } from '../server/server.mjs';
+import { cleanSpeechText, pickNeuralVoice } from '../server/tts.mjs';
 
 function rawGetStatus(port, pathStr) {
   return new Promise((resolve, reject) => {
@@ -83,6 +84,16 @@ test('server serves index.html, /api/metrics JSON, and blocks path traversal', a
     const noAudioBody = await noAudioRes.json();
     assert.equal(noAudioBody.ok, false);
     assert.match(noAudioBody.error, /audio/i);
+
+    const noTtsTextRes = await fetch(`${baseUrl}/api/tts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: '   ' }),
+    });
+    assert.equal(noTtsTextRes.status, 400);
+    const noTtsTextBody = await noTtsTextRes.json();
+    assert.equal(noTtsTextBody.ok, false);
+    assert.match(noTtsTextBody.error, /text/i);
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
@@ -130,4 +141,16 @@ test('server supports /api/tasks CRUD lifecycle', async () => {
     await new Promise((resolve) => server.close(resolve));
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('tts helpers select natural Arabic/English voices and clean markdown text', () => {
+  assert.equal(pickNeuralVoice({ text: 'أهلاً بيك يا بطل', voicePreset: 'auto' }), 'ar-EG-ShakirNeural');
+  assert.equal(pickNeuralVoice({ text: 'Hello Jarvis', voicePreset: 'auto' }), 'en-GB-RyanNeural');
+  assert.equal(pickNeuralVoice({ text: 'Hello', voicePreset: 'salma' }), 'ar-EG-SalmaNeural');
+  assert.equal(pickNeuralVoice({ text: 'Hello', voicePreset: 'system' }), null);
+
+  assert.equal(
+    cleanSpeechText('**تمام!** ```js\nconst x = 1;\n``` جرب `npm test`.'),
+    'تمام! جرب npm test.',
+  );
 });

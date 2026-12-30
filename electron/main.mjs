@@ -8,11 +8,12 @@ import {
   ipcMain,
   nativeImage,
   safeStorage,
+  screen,
   session,
   shell,
   systemPreferences,
 } from 'electron';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -29,6 +30,7 @@ const IS_MAC = process.platform === 'darwin';
 const HOTKEY_LABEL = IS_MAC ? 'Cmd+Opt+J' : 'Ctrl+Alt+J';
 const GLOBAL_HOTKEY = 'CommandOrControl+Alt+J';
 const PTT_HOTKEY = 'CommandOrControl+Alt+Space';
+const KILL_HOTKEY = 'CommandOrControl+Alt+K';
 
 const isSmokeTest = process.argv.includes('--smoke-test');
 const startHidden = process.argv.includes('--hidden');
@@ -40,10 +42,103 @@ app.commandLine.appendSwitch('disable-background-timer-throttling');
 app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
 
 let mainWindow = null;
+let overlayWindow = null;
 let server = null;
 let tray = null;
 let agentService = null;
 let isQuitting = false;
+let hiddenForComputerUse = false;
+
+function sendCursorOverlay(cmd) {
+  if (!overlayWindow || overlayWindow.isDestroyed()) return;
+  try {
+    overlayWindow.webContents.send('overlay:cmd', cmd);
+  } catch {
+    // ignore overlay errors
+  }
+}
+
+function setOverlayVisible(visible) {
+  if (!overlayWindow || overlayWindow.isDestroyed()) return;
+  try {
+    if (typeof overlayWindow.setOpacity === 'function') {
+      overlayWindow.setOpacity(visible ? 1 : 0);
+    }
+  } catch {
+    // ignore opacity errors
+  }
+}
+
+function createCursorOverlay() {
+  if (isSmokeTest) return;
+  const bounds = screen.getPrimaryDisplay().bounds;
+  overlayWindow = new BrowserWindow({
+    x: bounds.x,
+    y: bounds.y,
+    width: bounds.width,
+    height: bounds.height,
+    transparent: true,
+    frame: false,
+    hasShadow: false,
+    focusable: false,
+    resizable: false,
+    movable: false,
+    skipTaskbar: true,
+    type: IS_MAC ? 'panel' : 'toolbar',
+    show: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preloadOverlay.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      backgroundThrottling: false,
+    },
+  });
+  overlayWindow.setIgnoreMouseEvents(true, { forward: true });
+  overlayWindow.setAlwaysOnTop(true, 'screen-saver');
+  if (typeof overlayWindow.setVisibleOnAllWorkspaces === 'function') {
+    overlayWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  }
+  overlayWindow.loadFile(path.join(__dirname, 'cursorOverlay.html'));
+  overlayWindow.on('closed', () => {
+    overlayWindow = null;
+  });
+}
+
+async function hideForComputerUse() {
+  if (hiddenForComputerUse || !mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible()) return;
+  hiddenForComputerUse = true;
+  mainWindow.hide();
+  if (IS_MAC) {
+    // Yield foreground focus to the previous visible app while keeping the Jarvis cursor overlay visible
+    await new Promise((resolve) => {
+      execFile(
+        'osascript',
+        [
+          '-e',
+          'tell application "System Events" to set frontmost of first process whose visible is true and name is not "Jarvis 2.0" and name is not "Electron" to true',
+        ],
+        { timeout: 1500 },
+        () => resolve(),
+      );
+    });
+  }
+  await new Promise((r) => setTimeout(r, 180));
+}
+
+function restoreAfterComputerUse() {
+  sendCursorOverlay({ type: 'hide' });
+  if (!hiddenForComputerUse) return;
+  hiddenForComputerUse = false;
+  if (IS_MAC && typeof app.show === 'function') {
+    app.show();
+  }
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  }
+}
 
 function getConfigPath() {
   return path.join(app.getPath('userData'), 'ai-config.json');
@@ -122,6 +217,10 @@ function createWindow(url) {
       shell.openExternal(targetUrl);
     }
     return { action: 'deny' };
+  });
+
+  mainWindow.on('show', () => {
+    hiddenForComputerUse = false;
   });
 
   mainWindow.on('maximize', () => {
@@ -252,12 +351,14 @@ function registerIpcHandlers() {
     const merged = { ...existing, ...(config || {}) };
     saveDesktopAiConfig(getConfigPath(), merged, getEncryptFn());
     let keyChanged = false;
-    if (merged.geminiKey && merged.geminiKey !== process.env.GEMINI_API_KEY) {
-      process.env.GEMINI_API_KEY = merged.geminiKey;
+    if (typeof merged.geminiKey === 'string' && merged.geminiKey !== process.env.GEMINI_API_KEY) {
+      if (merged.geminiKey) process.env.GEMINI_API_KEY = merged.geminiKey;
+      else delete process.env.GEMINI_API_KEY;
       keyChanged = true;
     }
-    if (merged.groqKey && merged.groqKey !== process.env.GROQ_API_KEY) {
-      process.env.GROQ_API_KEY = merged.groqKey;
+    if (typeof merged.groqKey === 'string' && merged.groqKey !== process.env.GROQ_API_KEY) {
+      if (merged.groqKey) process.env.GROQ_API_KEY = merged.groqKey;
+      else delete process.env.GROQ_API_KEY;
     }
     if (keyChanged && agentService) {
       await agentService.reset();
@@ -356,6 +457,21 @@ function registerIpcHandlers() {
     return agentService.reset();
   });
 
+  ipcMain.handle('agent:sessions:list', () => {
+    if (!agentService) return [];
+    return agentService.listSessions();
+  });
+
+  ipcMain.handle('agent:sessions:active', () => {
+    if (!agentService) return [];
+    return agentService.getActiveMessages();
+  });
+
+  ipcMain.handle('agent:sessions:select', (_event, id) => {
+    if (!agentService) return { ok: false };
+    return agentService.selectSession(id);
+  });
+
   ipcMain.handle('agent:env', (_event, opts) => {
     if (!agentService) return null;
     return agentService.getEnvironment(opts);
@@ -372,6 +488,42 @@ function registerIpcHandlers() {
     const existing = loadDesktopAiConfig(getConfigPath(), getDecryptFn());
     saveDesktopAiConfig(getConfigPath(), { ...existing, agent: updated }, getEncryptFn());
     return updated;
+  });
+
+  ipcMain.handle('computer:permissions', () => {
+    if (!IS_MAC) {
+      return { platform: process.platform, screen: 'granted', accessibility: true };
+    }
+    let screen = 'unknown';
+    let accessibility = false;
+    try {
+      screen = systemPreferences.getMediaAccessStatus('screen');
+    } catch {
+      // ignore
+    }
+    try {
+      accessibility = Boolean(systemPreferences.isTrustedAccessibilityClient(false));
+    } catch {
+      // ignore
+    }
+    return { platform: 'darwin', screen, accessibility };
+  });
+
+  ipcMain.handle('computer:open-permission', async (_event, kind) => {
+    if (!IS_MAC) return { ok: false };
+    const url =
+      kind === 'screen'
+        ? 'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture'
+        : 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility';
+    if (kind === 'accessibility') {
+      try {
+        systemPreferences.isTrustedAccessibilityClient(true);
+      } catch {
+        // ignore
+      }
+    }
+    await shell.openExternal(url);
+    return { ok: true };
   });
 }
 
@@ -484,12 +636,19 @@ if (!hasLock) {
       model: agentCfg.model,
       commandTimeoutSec: agentCfg.commandTimeoutSec,
       speakReplies: agentCfg.speakReplies,
+      voiceLanguage: agentCfg.voiceLanguage,
+      voicePreset: agentCfg.voicePreset,
+      perfMode: agentCfg.perfMode,
+      computerUseMode: agentCfg.computerUseMode,
+      humanMouse: agentCfg.humanMouse,
       clapWake: agentCfg.clapWake,
       clapSensitivity: agentCfg.clapSensitivity,
       clapAutoCall: agentCfg.clapAutoCall,
       openAtLogin: agentCfg.openAtLogin,
       auditLogPath: path.join(app.getPath('userData'), 'agent-audit.log'),
       taskFilePath,
+      chatMemoryPath: path.join(app.getPath('userData'), 'chat-memory.json'),
+      tvStorePath: path.join(app.getPath('userData'), 'tv-devices.json'),
       onTasksChanged: () => {
         if (mainWindow && !mainWindow.isDestroyed()) {
           mainWindow.webContents.send('agent:event', { type: 'tasks_changed' });
@@ -507,6 +666,10 @@ if (!hasLock) {
       },
       openFolderFn: (folderPath) => shell.openPath(folderPath),
       openUrlFn: (targetUrl) => shell.openExternal(targetUrl),
+      hideForComputerUse,
+      restoreAfterComputerUse,
+      onCursorEvent: sendCursorOverlay,
+      setOverlayVisible,
     });
 
     session.defaultSession.setPermissionCheckHandler((_wc, permission) => {
@@ -519,6 +682,7 @@ if (!hasLock) {
     registerIpcHandlers();
     const url = await startLocalServer();
     createWindow(url);
+    createCursorOverlay();
 
     if (isSmokeTest) {
       await runSmokeTest();
@@ -542,6 +706,16 @@ if (!hasLock) {
     } catch {
       // Ignore push-to-talk hotkey registration conflicts
     }
+    try {
+      globalShortcut.register(KILL_HOTKEY, () => {
+        agentService?.cancel?.();
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('agent:killed');
+        }
+      });
+    } catch {
+      // Ignore kill switch hotkey registration conflicts
+    }
   });
 
   app.on('activate', () => {
@@ -563,6 +737,10 @@ if (!hasLock) {
 
   app.on('will-quit', () => {
     globalShortcut.unregisterAll();
+    if (overlayWindow && !overlayWindow.isDestroyed()) {
+      overlayWindow.destroy();
+      overlayWindow = null;
+    }
     if (tray) {
       tray.destroy();
       tray = null;

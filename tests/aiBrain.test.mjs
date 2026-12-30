@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { askJarvis, DEFAULT_GEMINI_MODELS, parseJarvisResponse, runBuiltinEngine } from '../src/services/aiBrain.js';
+import { askJarvis, buildSystemPrompt, DEFAULT_GEMINI_MODELS, parseJarvisResponse, runBuiltinEngine } from '../src/services/aiBrain.js';
 import { createJarvisStore } from '../src/store/jarvisStore.js';
 
 test('parseJarvisResponse parses raw JSON, fenced JSON, invalid scene, and plain text', () => {
@@ -56,6 +56,37 @@ test('runBuiltinEngine matches real PC and developer intents', () => {
   assert.equal(runBuiltinEngine('is ollama service running', baseState).scene, 'servers');
   assert.equal(runBuiltinEngine('what are my tasks today', baseState).scene, 'orb');
   assert.equal(runBuiltinEngine('go to standby', baseState).command, 'standby');
+});
+
+test('runBuiltinEngine supports Arabic queries and buildSystemPrompt includes bilingual rule', () => {
+  const store = createJarvisStore();
+  store.updateWorkspaceTelemetry({
+    compute: { cpu: 33, mem: 61, batteryPct: 80 },
+    disks: [{ drive: '/', usedPct: 50, freeGB: 200, totalGB: 400 }],
+    services: [{ name: 'ollama-local', status: 'online', latencyMs: 10 }],
+    gitRepos: [{ name: 'jarvis-2.0', path: '/Users/me/jarvis-2.0', dirtyCount: 1 }],
+  });
+  store.setTasks([{ id: 't1', title: 'اختبار المشروع', time: '16:00', done: false }]);
+  const st = store.getState();
+
+  const cpuReply = runBuiltinEngine('استهلاك المعالج والرام كام؟', st);
+  assert.equal(cpuReply.scene, 'revenue');
+  assert.match(cpuReply.speech, /المعالج/);
+
+  const diskReply = runBuiltinEngine('المساحة الفاضية في الهارد', st);
+  assert.equal(diskReply.scene, 'revenue');
+  assert.match(diskReply.speech, /القرص/);
+
+  const tasksReply = runBuiltinEngine('ايه مهام النهارده؟', st);
+  assert.equal(tasksReply.scene, 'orb');
+  assert.match(tasksReply.speech, /اختبار المشروع/);
+
+  assert.equal(runBuiltinEngine('تقرير يا جارفيس', st).command, 'briefing');
+  assert.equal(runBuiltinEngine('وضع استعداد', st).command, 'standby');
+
+  const prompt = buildSystemPrompt(st);
+  assert.match(prompt, /Arabic/i);
+  assert.match(prompt, /same language/i);
 });
 
 test('askJarvis retries fallback Gemini model on HTTP 404', async () => {

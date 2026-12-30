@@ -34,8 +34,35 @@ export function createHologramRenderer(canvas, store) {
   let dpr = 1;
   let rafId = null;
   let lastTs = 0;
+  let lastDrawTs = 0;
   let time = 0;
   let running = false;
+  let perfMode = 'balanced';
+  let cachedAnchorRect = null;
+  let anchorDirty = true;
+
+  function shadow(radius) {
+    if (perfMode === 'eco') return 0;
+    if (perfMode === 'high') return radius;
+    return Math.round(radius * 0.55);
+  }
+
+  function measureAnchor() {
+    if (!anchorDirty) return cachedAnchorRect;
+    if (typeof document === 'undefined') return null;
+    const anchor = document.getElementById('agent-holo-anchor');
+    if (!anchor) {
+      cachedAnchorRect = null;
+      return null;
+    }
+    const rect = anchor.getBoundingClientRect();
+    if (rect.width > 120 && rect.height > 120) {
+      cachedAnchorRect = rect;
+      anchorDirty = false;
+      return rect;
+    }
+    return null;
+  }
 
   let alertMix = store.getState().theme === 'alert' ? 1 : 0;
   let callMix = store.getState().isListening ? 1 : 0;
@@ -92,16 +119,50 @@ export function createHologramRenderer(canvas, store) {
     const rect = canvas.parentElement ? canvas.parentElement.getBoundingClientRect() : canvas.getBoundingClientRect();
     width = Math.max(240, rect.width || window.innerWidth);
     height = Math.max(240, rect.height || window.innerHeight);
-    dpr = Math.min(2, window.devicePixelRatio || 1);
+    const maxDpr = perfMode === 'high' ? 2 : perfMode === 'eco' ? 1 : 1.5;
+    dpr = Math.min(maxDpr, window.devicePixelRatio || 1);
     canvas.width = Math.round(width * dpr);
     canvas.height = Math.round(height * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    anchorDirty = true;
   }
 
   let resizeObserver = null;
+  let anchorObserver = null;
+  let bodyClassObserver = null;
   if (typeof ResizeObserver !== 'undefined') {
     resizeObserver = new ResizeObserver(resize);
     if (canvas.parentElement) resizeObserver.observe(canvas.parentElement);
+    const anchorEl = typeof document !== 'undefined' ? document.getElementById('agent-holo-anchor') : null;
+    if (anchorEl) {
+      anchorObserver = new ResizeObserver(() => {
+        anchorDirty = true;
+      });
+      anchorObserver.observe(anchorEl);
+    }
+  }
+  if (typeof MutationObserver !== 'undefined' && typeof document !== 'undefined' && document.body) {
+    bodyClassObserver = new MutationObserver(() => {
+      anchorDirty = true;
+    });
+    bodyClassObserver.observe(document.body, { attributes: true, attributeFilter: ['class'] });
+  }
+  function onVisibilityChange() {
+    if (typeof document === 'undefined' || !running) return;
+    if (document.hidden) {
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      lastTs = 0;
+    } else if (rafId === null) {
+      lastTs = 0;
+      lastDrawTs = 0;
+      rafId = requestAnimationFrame(frame);
+    }
+  }
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onVisibilityChange);
   }
   window.addEventListener('resize', resize);
 
@@ -179,7 +240,7 @@ export function createHologramRenderer(canvas, store) {
       ctx.strokeStyle = rgba(palette.primary, spec.a);
       ctx.lineWidth = spec.w;
       ctx.shadowColor = rgba(palette.primary, 0.6);
-      ctx.shadowBlur = 14;
+      ctx.shadowBlur = shadow(14);
       for (let i = 0; i < spec.segs.length; i += 2) {
         ctx.beginPath();
         ctx.arc(0, 0, spec.r, spec.segs[i], spec.segs[i + 1]);
@@ -274,7 +335,7 @@ export function createHologramRenderer(canvas, store) {
       ctx.strokeStyle = rgba(palette.primary, ring.a);
       ctx.lineWidth = ring.lw;
       ctx.shadowColor = rgba(palette.primary, 0.75);
-      ctx.shadowBlur = 12;
+      ctx.shadowBlur = shadow(12);
       ctx.beginPath();
       ctx.arc(0, 0, scale * ring.r, 0, Math.PI * 2);
       ctx.stroke();
@@ -358,7 +419,7 @@ export function createHologramRenderer(canvas, store) {
       ctx.strokeStyle = rgba(idx === 0 ? palette.bright : palette.primary, 0.8 - idx * 0.14);
       ctx.lineWidth = orb.width;
       ctx.shadowColor = rgba(palette.primary, 0.8);
-      ctx.shadowBlur = 12;
+      ctx.shadowBlur = shadow(12);
       ctx.stroke();
 
       // Orbiting energy nodes
@@ -457,7 +518,7 @@ export function createHologramRenderer(canvas, store) {
       // Glowing top cap
       ctx.save();
       ctx.shadowColor = rgba(palette.bright, 0.9);
-      ctx.shadowBlur = isPeak ? 18 : 10;
+      ctx.shadowBlur = shadow(isPeak ? 18 : 10);
       ctx.fillStyle = rgba(palette.bright, isPeak ? 0.96 : 0.8);
       ctx.beginPath();
       ctx.moveTo(p010.x, p010.y);
@@ -482,7 +543,7 @@ export function createHologramRenderer(canvas, store) {
     ctx.strokeStyle = rgba(palette.bright, 0.9);
     ctx.lineWidth = 2.0;
     ctx.shadowColor = rgba(palette.primary, 0.95);
-    ctx.shadowBlur = 12;
+    ctx.shadowBlur = shadow(12);
     ctx.stroke();
 
     ctx.restore();
@@ -583,7 +644,7 @@ export function createHologramRenderer(canvas, store) {
         ctx.save();
         ctx.fillStyle = rgba(palette.bright, 0.96);
         ctx.shadowColor = rgba(palette.bright, 0.95);
-        ctx.shadowBlur = 10;
+        ctx.shadowBlur = shadow(10);
         ctx.beginPath();
         ctx.arc(head.x, head.y, 2.7, 0, Math.PI * 2);
         ctx.fill();
@@ -607,7 +668,7 @@ export function createHologramRenderer(canvas, store) {
         ctx.save();
         ctx.fillStyle = '#eafff5';
         ctx.shadowColor = rgba(palette.primary, 1);
-        ctx.shadowBlur = 14;
+        ctx.shadowBlur = shadow(14);
         ctx.beginPath();
         ctx.arc(s.x, s.y, 4.2, 0, Math.PI * 2);
         ctx.fill();
@@ -767,7 +828,7 @@ export function createHologramRenderer(canvas, store) {
       ctx.strokeStyle = rgba(palette.bright, 0.88);
       ctx.lineWidth = spec.w;
       ctx.shadowColor = rgba(palette.primary, 0.9);
-      ctx.shadowBlur = 14;
+      ctx.shadowBlur = shadow(14);
       for (let i = 0; i < spec.segs.length; i += 2) {
         ctx.beginPath();
         ctx.arc(0, 0, rBase * spec.r, spec.segs[i], spec.segs[i + 1]);
@@ -783,7 +844,7 @@ export function createHologramRenderer(canvas, store) {
     ctx.strokeStyle = 'rgba(255, 250, 224, 0.95)';
     ctx.lineWidth = 2.5;
     ctx.shadowColor = rgba(palette.bright, 0.95);
-    ctx.shadowBlur = 12;
+    ctx.shadowBlur = shadow(12);
     ctx.beginPath();
     ctx.moveTo(0, -tri);
     ctx.lineTo(tri * 0.94, tri * 0.76);
@@ -832,7 +893,7 @@ export function createHologramRenderer(canvas, store) {
       ctx.strokeStyle = rgba(palette.bright, a);
       ctx.lineWidth = 1.4 + level * 1.8;
       ctx.shadowColor = rgba(palette.primary, 0.85);
-      ctx.shadowBlur = 12;
+      ctx.shadowBlur = shadow(12);
       ctx.beginPath();
       ctx.arc(cx, cy, r, 0, Math.PI * 2);
       ctx.stroke();
@@ -859,15 +920,30 @@ export function createHologramRenderer(canvas, store) {
     if (!running) return;
     if (typeof document !== 'undefined' && document.hidden) {
       lastTs = 0;
+      rafId = null;
+      return;
+    }
+
+    const st = store.getState();
+    const isTransitioning =
+      Math.abs((st.theme === 'alert' ? 1 : 0) - alertMix) > 0.02 ||
+      Math.abs((st.isListening && st.theme !== 'alert' ? 1 : 0) - callMix) > 0.02 ||
+      Math.abs((st.mode === 'active' ? 1 : 0) - activeMix) > 0.02 ||
+      Math.abs(1 - (sceneWeights[st.scene] || 0)) > 0.02;
+    const isInteractive = isDragging || st.isListening || st.isSpeaking || isTransitioning;
+    const minFrameMs =
+      perfMode === 'high' ? 0 : perfMode === 'eco' ? 33 : isInteractive ? 0 : 33;
+    if (minFrameMs > 0 && lastDrawTs && ts - lastDrawTs < minFrameMs) {
       rafId = requestAnimationFrame(frame);
       return;
     }
+    lastDrawTs = ts;
+
     if (!lastTs) lastTs = ts;
     const dt = Math.min(0.05, Math.max(0.001, (ts - lastTs) / 1000));
     lastTs = ts;
     time += dt;
 
-    const st = store.getState();
     const targetAlert = st.theme === 'alert' ? 1 : 0;
     const targetCall = st.isListening && st.theme !== 'alert' ? 1 : 0;
     const targetActive = st.mode === 'active' ? 1 : 0;
@@ -923,17 +999,14 @@ export function createHologramRenderer(canvas, store) {
     let targetPadScale = Math.min(width * 0.33, height * 0.30);
 
     if (typeof document !== 'undefined' && document.body?.classList.contains('is-agent-view')) {
-      const anchor = document.getElementById('agent-holo-anchor');
-      if (anchor) {
-        const rect = anchor.getBoundingClientRect();
-        if (rect.width > 120 && rect.height > 120) {
-          targetCx = rect.left + rect.width * 0.5;
-          targetActiveCy = rect.top + rect.height * 0.44;
-          targetBaseY = rect.top + rect.height * 0.84;
-          const box = Math.min(rect.width, rect.height);
-          targetFov = Math.min(box * 1.38, height * 0.98);
-          targetPadScale = Math.min(rect.width * 0.36, rect.height * 0.28);
-        }
+      const rect = measureAnchor();
+      if (rect) {
+        targetCx = rect.left + rect.width * 0.5;
+        targetActiveCy = rect.top + rect.height * 0.44;
+        targetBaseY = rect.top + rect.height * 0.84;
+        const box = Math.min(rect.width, rect.height);
+        targetFov = Math.min(box * 1.38, height * 0.98);
+        targetPadScale = Math.min(rect.width * 0.36, rect.height * 0.28);
       }
     }
 
@@ -976,12 +1049,27 @@ export function createHologramRenderer(canvas, store) {
       running = true;
       resize();
       lastTs = 0;
+      lastDrawTs = 0;
       rafId = requestAnimationFrame(frame);
+    },
+    setPerformanceMode(mode) {
+      const next = ['eco', 'balanced', 'high'].includes(String(mode || '').toLowerCase())
+        ? String(mode).toLowerCase()
+        : 'balanced';
+      if (next !== perfMode) {
+        perfMode = next;
+        resize();
+      }
     },
     destroy() {
       running = false;
       if (rafId !== null) cancelAnimationFrame(rafId);
       if (resizeObserver) resizeObserver.disconnect();
+      if (anchorObserver) anchorObserver.disconnect();
+      if (bodyClassObserver) bodyClassObserver.disconnect();
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
       window.removeEventListener('resize', resize);
       canvas.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('pointermove', onPointerMove);

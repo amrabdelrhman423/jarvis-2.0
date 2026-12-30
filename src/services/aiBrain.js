@@ -1,5 +1,9 @@
 export const VALID_SCENES = ['orb', 'revenue', 'globe', 'servers', 'alert'];
-export const DEFAULT_GEMINI_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3-flash-preview'];
+export const DEFAULT_GEMINI_MODELS = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+  'gemini-3-flash-preview',
+];
 
 function normalizeScene(scene) {
   const clean = String(scene || '').toLowerCase().trim();
@@ -83,9 +87,10 @@ export function parseJarvisResponse(rawText) {
 export function buildSystemPrompt(state) {
   const t = state?.telemetry || {};
   return [
-    'You are Jarvis 2.0, a concise, calm holographic PC & developer assistant.',
+    'You are Jarvis 2.0, a warm, charismatic, human-sounding holographic PC & developer assistant.',
     'Always respond ONLY with valid JSON matching this exact schema:',
-    '{"speech":"1-2 short sentences","scene":"orb|revenue|globe|servers|alert","theme":"normal|alert","highlightMetric":"short KPI or null","sublabel":"short uppercase label or null","suggestedAction":"short action or null"}',
+    '{"speech":"1-2 natural, lively sentences with personality","scene":"orb|revenue|globe|servers|alert","theme":"normal|alert","highlightMetric":"short KPI or null","sublabel":"short uppercase label or null","suggestedAction":"short action or null"}',
+    'Language & tone rule: Always reply in the same language the user used (warm, natural Egyptian Arabic if the user writes or speaks Arabic; calm, witty British Jarvis tone in English). Keep all JSON keys strictly in English.',
     'Scene meanings: orb=PC overview/tasks, revenue=CPU/RAM/GPU compute charts, globe=network/ports/git, servers=local services, alert=system warnings.',
     `Current live PC telemetry JSON: ${JSON.stringify({
       compute: t.compute,
@@ -103,6 +108,7 @@ export function buildSystemPrompt(state) {
 
 export function runBuiltinEngine(query, state) {
   const q = String(query || '').toLowerCase().trim();
+  const isAr = /[\u0600-\u06FF]/.test(q);
   const telemetry = state?.telemetry || {};
   const compute = telemetry.compute || { cpu: 0, mem: 0 };
   const disks = telemetry.disks || [];
@@ -114,9 +120,11 @@ export function runBuiltinEngine(query, state) {
   const alerts = telemetry.alerts || [];
   const network = telemetry.network || {};
 
-  if (/\b(standby|sleep|minimize|close hud|hide panels|good night|reset)\b/.test(q)) {
+  if (/\b(standby|sleep|minimize|close hud|hide panels|good night|reset)\b/.test(q) || /(استعداد|نام|تصغير|اقفل|تصبح على خير|اخفاء)/.test(q)) {
     return {
-      speech: 'Returning to standby. Say Hey Jarvis whenever you need me.',
+      speech: isAr
+        ? 'رجعت لوضع الاستعداد. كلمني وقت ما تحتاجني.'
+        : 'Returning to standby. Say Hey Jarvis whenever you need me.',
       scene: 'orb',
       theme: 'normal',
       highlightMetric: 'ONLINE',
@@ -126,9 +134,11 @@ export function runBuiltinEngine(query, state) {
     };
   }
 
-  if (/\b(briefing|update|status report|morning|summary|overview|wake|hey jarvis|hello|hi)\b/.test(q)) {
+  if (/\b(briefing|update|status report|morning|summary|overview|wake|hey jarvis|hello|hi)\b/.test(q) || /(تقرير|ملخص|تحديث|صباح|اهلا|مرحبا|يا جارفيس|جارفيس|ازيك|السلام)/.test(q)) {
     return {
-      speech: 'Launching your live PC and developer briefing now.',
+      speech: isAr
+        ? 'بشغل لك التقرير المباشر للجهاز دلوقتي.'
+        : 'Launching your live PC and developer briefing now.',
       scene: 'orb',
       theme: 'normal',
       highlightMetric: 'ONLINE',
@@ -138,12 +148,14 @@ export function runBuiltinEngine(query, state) {
     };
   }
 
-  if (/\b(disk|drive|storage|space|free|full|ssd|c:|d:)\b/.test(q)) {
+  if (/\b(disk|drive|storage|space|free|full|ssd|c:|d:)\b/.test(q) || /(مساحة|قرص|تخزين|فاضي|مليان|(?:^|\s)(?:ال)?هارد(?:\s|؟|$))/.test(q)) {
     const primary = disks.find((d) => /^C:/i.test(d.drive)) || disks[0];
     if (primary) {
       const warn = primary.usedPct >= 85;
       return {
-        speech: `Drive ${primary.drive} is ${primary.usedPct} percent full with ${primary.freeGB} gigabytes free out of ${primary.totalGB}.`,
+        speech: isAr
+          ? `القرص ${primary.drive} مستخدم بنسبة ${primary.usedPct}%، والمساحة الفاضية ${primary.freeGB} جيجابايت من أصل ${primary.totalGB}.`
+          : `Drive ${primary.drive} is ${primary.usedPct}% full with ${primary.freeGB} gigabytes free out of ${primary.totalGB}.`,
         scene: warn ? 'alert' : 'revenue',
         theme: warn ? 'alert' : 'normal',
         highlightMetric: `${primary.usedPct}% USED`,
@@ -153,7 +165,7 @@ export function runBuiltinEngine(query, state) {
       };
     }
     return {
-      speech: 'Storage telemetry is still loading.',
+      speech: isAr ? 'بيانات التخزين لسه بتتحمل.' : 'Storage telemetry is still loading.',
       scene: 'orb',
       theme: 'normal',
       highlightMetric: 'PROBING',
@@ -163,10 +175,16 @@ export function runBuiltinEngine(query, state) {
     };
   }
 
-  if (/\b(app|apps|process|processes|program|chrome|memory hog|using ram)\b/.test(q)) {
+  if (/\b(app|apps|process|processes|program|chrome|memory hog|using ram)\b/.test(q) || /(برامج|تطبيقات|عمليات|بيستهلك|كروم)/.test(q)) {
     const top = topApps.slice(0, 3).map((a) => `${a.name} (${a.memMB} MB)`).join(', ');
     return {
-      speech: top ? `Top memory apps are ${top}.` : 'Process telemetry is still loading.',
+      speech: top
+        ? isAr
+          ? `أكثر البرامج استهلاكًا للرام: ${top}.`
+          : `Top memory apps are ${top}.`
+        : isAr
+          ? 'بيانات العمليات لسه بتتحمل.'
+          : 'Process telemetry is still loading.',
       scene: 'revenue',
       theme: 'normal',
       highlightMetric: topApps[0] ? `${topApps[0].memMB} MB` : 'PROBING',
@@ -176,12 +194,16 @@ export function runBuiltinEngine(query, state) {
     };
   }
 
-  if (/\b(git|repo|repos|project|projects|branch|uncommitted|dirty|commit)\b/.test(q)) {
+  if (/\b(git|repo|repos|project|projects|branch|uncommitted|dirty|commit)\b/.test(q) || /(جيت|مستودع|مشاريع|مشروع|كوميت|تغييرات)/.test(q)) {
     const dirty = gitRepos.filter((r) => r.dirtyCount > 0);
     return {
       speech: gitRepos.length
-        ? `Tracking ${gitRepos.length} git repositories. ${dirty.length} ${dirty.length === 1 ? 'has' : 'have'} uncommitted changes.`
-        : 'No git repositories found in your allowed folders yet.',
+        ? isAr
+          ? `براقب ${gitRepos.length} مشروع Git، وفيه ${dirty.length} فيه تغييرات مش متسجلة.`
+          : `Tracking ${gitRepos.length} git repositories. ${dirty.length} ${dirty.length === 1 ? 'has' : 'have'} uncommitted changes.`
+        : isAr
+          ? 'ما لقيتش مشاريع Git في المجلدات المسموحة لسه.'
+          : 'No git repositories found in your allowed folders yet.',
       scene: 'globe',
       theme: 'normal',
       highlightMetric: `${gitRepos.length} REPOS`,
@@ -191,11 +213,13 @@ export function runBuiltinEngine(query, state) {
     };
   }
 
-  if (/\b(port|ports|network|net|internet|wifi|ping|latency|listening)\b/.test(q)) {
+  if (/\b(port|ports|network|net|internet|wifi|ping|latency|listening)\b/.test(q) || /(شبكة|نت|انترنت|واي فاي|بورت|بورتات|اتصال)/.test(q)) {
     const lat = typeof network.latencyMs === 'number' ? `${network.latencyMs} ms` : network.online ? 'ONLINE' : 'OFFLINE';
     const samplePorts = ports.slice(0, 4).map((p) => `:${p.port}`).join(', ');
     return {
-      speech: `Internet latency is ${lat} with ${ports.length} active listening ports${samplePorts ? ` including ${samplePorts}` : ''}.`,
+      speech: isAr
+        ? `تأخير الإنترنت ${lat} وفيه ${ports.length} بورت مفتوح${samplePorts ? ` منها ${samplePorts}` : ''}.`
+        : `Internet latency is ${lat} with ${ports.length} active listening ports${samplePorts ? ` including ${samplePorts}` : ''}.`,
       scene: 'globe',
       theme: network.online === false ? 'alert' : 'normal',
       highlightMetric: lat,
@@ -205,11 +229,13 @@ export function runBuiltinEngine(query, state) {
     };
   }
 
-  if (/\b(alert|alerts|warning|error|issue|problem|health|fail)\b/.test(q)) {
+  if (/\b(alert|alerts|warning|error|issue|problem|health|fail)\b/.test(q) || /(تنبيه|تحذير|خطأ|مشكلة|مشاكل|صحة|فشل)/.test(q)) {
     const topAlert = alerts[0];
     if (topAlert) {
       return {
-        speech: `${topAlert.title}. ${topAlert.detail}. You can inspect it in Dev Agent.`,
+        speech: isAr
+          ? `فيه تنبيه: ${topAlert.title}. ${topAlert.detail}. تقدر تفحصه في Dev Agent.`
+          : `${topAlert.title}. ${topAlert.detail}. You can inspect it in Dev Agent.`,
         scene: 'alert',
         theme: 'alert',
         highlightMetric: topAlert.metric,
@@ -219,7 +245,9 @@ export function runBuiltinEngine(query, state) {
       };
     }
     return {
-      speech: 'All monitored systems are healthy with no active alerts.',
+      speech: isAr
+        ? 'كل الأنظمة سليمة وما فيش أي تنبيهات حاليًا.'
+        : 'All monitored systems are healthy with no active alerts.',
       scene: 'orb',
       theme: 'normal',
       highlightMetric: 'HEALTHY',
@@ -229,11 +257,23 @@ export function runBuiltinEngine(query, state) {
     };
   }
 
-  if (/\b(cpu|ram|mem|memory|gpu|battery|compute|temp|temperature|hardware|pc)\b/.test(q)) {
-    const gpuStr = typeof compute.gpu === 'number' ? `, GPU at ${compute.gpu}% (${compute.gpuTemp ?? '?'}°C)` : '';
-    const batStr = typeof compute.batteryPct === 'number' ? `, battery ${compute.batteryPct}%` : '';
+  if (/\b(cpu|ram|mem|memory|gpu|battery|compute|temp|temperature|hardware|pc)\b/.test(q) || /(معالج|بروسيسور|رام|رامات|بطارية|كارت|شاشة|حرارة|جهاز|مواصفات)/.test(q)) {
+    const gpuStr =
+      typeof compute.gpu === 'number'
+        ? isAr
+          ? `، وكارت الشاشة ${compute.gpu}% (${compute.gpuTemp ?? '?'}°C)`
+          : `, GPU at ${compute.gpu}% (${compute.gpuTemp ?? '?'}°C)`
+        : '';
+    const batStr =
+      typeof compute.batteryPct === 'number'
+        ? isAr
+          ? `، والبطارية ${compute.batteryPct}%`
+          : `, battery ${compute.batteryPct}%`
+        : '';
     return {
-      speech: `CPU is at ${compute.cpu}% and memory is at ${compute.mem}%${gpuStr}${batStr}.`,
+      speech: isAr
+        ? `استهلاك المعالج ${compute.cpu}% والذاكرة ${compute.mem}%${gpuStr}${batStr}.`
+        : `CPU is at ${compute.cpu}% and memory is at ${compute.mem}%${gpuStr}${batStr}.`,
       scene: 'revenue',
       theme: 'normal',
       highlightMetric: `CPU ${compute.cpu}%`,
@@ -243,12 +283,16 @@ export function runBuiltinEngine(query, state) {
     };
   }
 
-  if (/\b(service|services|ollama|docker|server|servers|local)\b/.test(q)) {
+  if (/\b(service|services|ollama|docker|server|servers|local)\b/.test(q) || /(خدمات|خدمة|سيرفر|سيرفرات|دوكر|اولاما)/.test(q)) {
     const online = services.filter((s) => s.status === 'online').length;
     return {
       speech: services.length
-        ? `${online} of ${services.length} local services are online.`
-        : 'Local services status is still loading.',
+        ? isAr
+          ? `${online} من أصل ${services.length} خدمات محلية شغالة دلوقتي.`
+          : `${online} of ${services.length} local services are online.`
+        : isAr
+          ? 'حالة الخدمات المحلية لسه بتتحمل.'
+          : 'Local services status is still loading.',
       scene: 'servers',
       theme: 'normal',
       highlightMetric: services.length ? `${online}/${services.length}` : 'PROBING',
@@ -258,13 +302,17 @@ export function runBuiltinEngine(query, state) {
     };
   }
 
-  if (/\b(task|tasks|todo|schedule|today|agenda|reminder)\b/.test(q)) {
+  if (/\b(task|tasks|todo|schedule|today|agenda|reminder)\b/.test(q) || /(مهام|مهمة|تاسك|جدول|النهارده|اليوم|تذكير)/.test(q)) {
     const open = tasks.filter((t) => !t.done);
     const next = open[0];
     return {
       speech: next
-        ? `You have ${open.length} open task${open.length > 1 ? 's' : ''}. Next up is ${next.title}${next.time ? ` at ${next.time}` : ''}.`
-        : 'Your task list is clear for today.',
+        ? isAr
+          ? `عندك ${open.length} مهام مفتوحة. المهمة الجاية هي ${next.title}${next.time ? ` الساعة ${next.time}` : ''}.`
+          : `You have ${open.length} open task${open.length > 1 ? 's' : ''}. Next up is ${next.title}${next.time ? ` at ${next.time}` : ''}.`
+        : isAr
+          ? 'قائمة مهامك فاضية للنهارده.'
+          : 'Your task list is clear for today.',
       scene: 'orb',
       theme: 'normal',
       highlightMetric: `${open.length} OPEN`,
@@ -275,7 +323,9 @@ export function runBuiltinEngine(query, state) {
   }
 
   return {
-    speech: 'Standing by. Ask about CPU, GPU, drives, top apps, ports, git repos, local services, tasks, or alerts.',
+    speech: isAr
+      ? 'جاهز! اسألني عن المعالج، الرام، البطارية، المساحة، أكثر البرامج، البورتات، مشاريع Git، الخدمات، أو المهام.'
+      : 'Standing by. Ask about CPU, GPU, drives, top apps, ports, git repos, local services, tasks, or alerts.',
     scene: 'orb',
     theme: 'normal',
     highlightMetric: 'READY',

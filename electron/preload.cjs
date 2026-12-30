@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld('jarvisDesktop', {
   isMac,
   hotkey: isMac ? 'Cmd+Opt+J' : 'Ctrl+Alt+J',
   pttHotkey: isMac ? 'Cmd+Opt+Space' : 'Ctrl+Alt+Space',
+  killHotkey: isMac ? 'Cmd+Opt+K' : 'Ctrl+Alt+K',
   minimize: () => ipcRenderer.send('win:minimize'),
   toggleMaximize: () => ipcRenderer.send('win:toggle-maximize'),
   close: () => ipcRenderer.send('win:close'),
@@ -27,6 +28,16 @@ contextBridge.exposeInMainWorld('jarvisDesktop', {
     ipcRenderer.on('voice:toggle', handler);
     return () => ipcRenderer.removeListener('voice:toggle', handler);
   },
+  onKillSwitch: (cb) => {
+    if (typeof cb !== 'function') return () => {};
+    const handler = () => cb();
+    ipcRenderer.on('agent:killed', handler);
+    return () => ipcRenderer.removeListener('agent:killed', handler);
+  },
+  computer: {
+    getPermissions: () => ipcRenderer.invoke('computer:permissions'),
+    openPermission: (kind) => ipcRenderer.invoke('computer:open-permission', kind),
+  },
   loadAiConfig: () => ipcRenderer.invoke('config:load'),
   saveAiConfig: (cfg) => ipcRenderer.invoke('config:save', cfg),
   agent: {
@@ -34,6 +45,9 @@ contextBridge.exposeInMainWorld('jarvisDesktop', {
     approve: (id, approved) => ipcRenderer.invoke('agent:approve', { id, approved }),
     cancel: () => ipcRenderer.invoke('agent:cancel'),
     reset: () => ipcRenderer.invoke('agent:reset'),
+    listSessions: () => ipcRenderer.invoke('agent:sessions:list'),
+    getActiveMessages: () => ipcRenderer.invoke('agent:sessions:active'),
+    selectSession: (id) => ipcRenderer.invoke('agent:sessions:select', id),
     getEnvironment: (opts) => ipcRenderer.invoke('agent:env', opts),
     getStatus: () => ipcRenderer.invoke('agent:status'),
     pickFolder: () => ipcRenderer.invoke('agent:pick-folder'),

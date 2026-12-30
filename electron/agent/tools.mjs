@@ -7,6 +7,51 @@ import { classifyCommand } from './commandPolicy.mjs';
 import { runCommand, rewriteNpmForPowerShell, getDefaultShell } from './terminal.mjs';
 import { detectDevEnvironment } from './envDetect.mjs';
 import { isSecretFile } from './workspace.mjs';
+import {
+  captureScreen,
+  classifyGuiRisk,
+  getScreenSize,
+  listOpenWindows,
+  mouseClick,
+  mouseDrag,
+  mouseMove,
+  mouseScroll,
+  normalizedToLogical,
+  openApp,
+  pressKey,
+  resolveAppName,
+  typeText,
+} from './computerUse.mjs';
+import { controlTv, discoverNetworkTvs } from './tvControl.mjs';
+
+class VisionFunctionTool extends FunctionTool {
+  constructor(options) {
+    super(options);
+    this.pendingImage = options.pendingImage;
+  }
+
+  async processLlmRequest(req) {
+    await super.processLlmRequest(req);
+    const img = this.pendingImage?.get?.();
+    if (img && img.base64 && req?.llmRequest?.contents) {
+      req.llmRequest.contents.push({
+        role: 'user',
+        parts: [
+          {
+            text: `Live screenshot of the user's screen (${img.width}x${img.height} logical pixels). Use 0..1000 normalized coordinates for any GUI clicks or drags.`,
+          },
+          {
+            inlineData: {
+              mimeType: img.mimeType || 'image/jpeg',
+              data: img.base64,
+            },
+          },
+        ],
+      });
+      this.pendingImage.clear();
+    }
+  }
+}
 
 const SKIP_DIRS = new Set(['node_modules', '.git', 'build', 'dist', '.next', '.dart_tool', '__pycache__', '.venv', 'venv']);
 const MAX_READ_BYTES = 200 * 1024;
@@ -184,6 +229,67 @@ export function buildApprovalPreview(toolName, args = {}, workspace, activeCwd =
     };
   }
 
+  if (toolName === 'computer_move') {
+    const desc = args.targetDescription ? ` (${args.targetDescription})` : '';
+    return {
+      risk: { level: 'approve', reason: 'Moves the mouse cursor' },
+      summary: `Move to (${args.x}, ${args.y})${desc}`,
+      detail: `Normalized coords (0..1000): x=${args.x}, y=${args.y}`,
+    };
+  }
+
+  if (toolName === 'computer_click') {
+    const desc = args.targetDescription ? ` (${args.targetDescription})` : '';
+    return {
+      risk: { level: 'approve', reason: 'Clicks on the desktop screen' },
+      summary: `${args.doubleClick ? 'Double-click' : args.button === 'right' ? 'Right-click' : 'Click'} (${args.x}, ${args.y})${desc}`,
+      detail: `Normalized coords (0..1000): x=${args.x}, y=${args.y}\nButton: ${args.button || 'left'}\nDouble-click: ${Boolean(args.doubleClick)}${args.targetDescription ? `\nTarget: ${args.targetDescription}` : ''}`,
+    };
+  }
+
+  if (toolName === 'computer_drag') {
+    return {
+      risk: { level: 'approve', reason: 'Drags on the desktop screen' },
+      summary: `Drag (${args.fromX},${args.fromY}) → (${args.toX},${args.toY})`,
+      detail: `From: (${args.fromX}, ${args.fromY})\nTo: (${args.toX}, ${args.toY})`,
+    };
+  }
+
+  if (toolName === 'computer_scroll') {
+    return {
+      risk: { level: 'approve', reason: 'Scrolls on the desktop screen' },
+      summary: `Scroll ${args.direction} (${args.amount || 5})`,
+      detail: `Direction: ${args.direction}\nAmount: ${args.amount || 5}`,
+    };
+  }
+
+  if (toolName === 'computer_type') {
+    const previewText = args.sensitive ? '•••••••• (sensitive)' : String(args.text || '').slice(0, 120);
+    return {
+      risk: { level: 'approve', reason: args.sensitive ? 'Types sensitive text' : 'Types text into the active window' },
+      summary: `Type "${previewText}"${args.pressEnter ? ' + Enter' : ''}`,
+      detail: `Text: ${previewText}\nPress Enter: ${Boolean(args.pressEnter)}`,
+    };
+  }
+
+  if (toolName === 'computer_press_key') {
+    const combo = [...(Array.isArray(args.modifiers) ? args.modifiers : []), args.key].filter(Boolean).join('+');
+    const policy = classifyGuiRisk(toolName, args, 'drive');
+    return {
+      risk: policy.level === 'approve' ? policy : { level: 'approve', reason: 'Presses a keyboard shortcut' },
+      summary: `Press ${combo}`,
+      detail: `Key: ${args.key}\nModifiers: ${(args.modifiers || []).join(', ') || 'none'}`,
+    };
+  }
+
+  if (toolName === 'open_app') {
+    return {
+      risk: { level: 'approve', reason: 'Opens a desktop application' },
+      summary: `Open app "${args.appName}"`,
+      detail: `App: ${resolveAppName(args.appName)}`,
+    };
+  }
+
   return {
     risk: { level: 'approve', reason: 'Tool requires user confirmation' },
     summary: `${toolName}(${JSON.stringify(args).slice(0, 120)})`,
@@ -202,6 +308,18 @@ export function createDevTools({
   getActiveCwd = () => workspace?.roots?.[0] || process.cwd(),
   taskStore = null,
   onTasksChanged = () => {},
+  chatMemory = null,
+  onStartNewChat = null,
+  tvStore = null,
+  getComputerUseMode = null,
+  getHumanMouse = () => true,
+  onCursorEvent = null,
+  setOverlayVisible = () => {},
+  onScreenshot = () => {},
+  prepareForGuiAction = async () => {},
+  getScreenshotCount = () => 0,
+  incScreenshotCount = () => 1,
+  maxScreenshotsPerTurn = 4,
 } = {}) {
   const resolveTarget = (p, opts) => {
     const raw = String(p || '').trim();
@@ -645,5 +763,368 @@ export function createDevTools({
     openUrlTool,
     setHudSceneTool,
   ];
-  return taskStore ? [...baseTools, listTasksTool, manageTaskTool] : baseTools;
+  const tools = taskStore ? [...baseTools, listTasksTool, manageTaskTool] : [...baseTools];
+
+  if (typeof getComputerUseMode === 'function') {
+    let latestImage = null;
+    const pendingImage = {
+      get: () => latestImage,
+      clear: () => {
+        latestImage = null;
+      },
+    };
+
+    const requireGuiApproval = (toolName) => (args) => {
+      const mode = getComputerUseMode();
+      const policy = classifyGuiRisk(toolName, args, mode);
+      return policy.level === 'approve';
+    };
+
+    const observeScreenTool = new VisionFunctionTool({
+      name: 'observe_screen',
+      description:
+        'Captures a live screenshot of the user screen (attached visually for you on the next step) and lists open windows. Use 0..1000 normalized coordinates for any follow-up GUI clicks.',
+      parameters: z.object({}),
+      pendingImage,
+      execute: async () => {
+        const mode = getComputerUseMode();
+        if (mode === 'off') {
+          return { status: 'blocked', error: 'Computer Use is turned off. Switch to Safe or Drive Mode in Settings.' };
+        }
+        if (getScreenshotCount() >= maxScreenshotsPerTurn) {
+          return {
+            ok: false,
+            status: 'limit',
+            error: `Screenshot limit reached for this turn (${maxScreenshotsPerTurn}). Stop taking screenshots and summarize what you found or ask the user.`,
+          };
+        }
+        incScreenshotCount();
+        await prepareForGuiAction();
+        setOverlayVisible(false);
+        let cap;
+        let winRes;
+        try {
+          await new Promise((r) => setTimeout(r, 40));
+          [cap, winRes] = await Promise.all([captureScreen(), listOpenWindows()]);
+        } finally {
+          setOverlayVisible(true);
+        }
+        if (!cap.ok) {
+          return { status: 'error', error: cap.error, detail: cap.detail };
+        }
+        if (typeof onCursorEvent === 'function') {
+          onCursorEvent({ type: 'scan' });
+        }
+        latestImage = {
+          base64: cap.base64,
+          mimeType: cap.mimeType,
+          width: cap.width,
+          height: cap.height,
+        };
+        onScreenshot({
+          dataUrl: `data:${cap.mimeType};base64,${cap.base64}`,
+          width: cap.width,
+          height: cap.height,
+        });
+        auditLog({ tool: 'observe_screen', bytes: cap.bytes, width: cap.width, height: cap.height });
+        return {
+          ok: true,
+          screenWidth: cap.width,
+          screenHeight: cap.height,
+          coordinateSystem: '0..1000 normalized (0,0 top-left, 1000,1000 bottom-right)',
+          openWindows: winRes.windows || [],
+        };
+      },
+    });
+
+    const listOpenWindowsTool = new FunctionTool({
+      name: 'list_open_windows',
+      description: 'Lists currently running visible desktop apps and their active window titles.',
+      parameters: z.object({}),
+      execute: async () => {
+        if (getComputerUseMode() === 'off') {
+          return { status: 'blocked', error: 'Computer Use is turned off.' };
+        }
+        return await listOpenWindows();
+      },
+    });
+
+    const computerMoveTool = new FunctionTool({
+      name: 'computer_move',
+      description: 'Smoothly glides the mouse cursor like a human hand to normalized screen coordinates (0..1000) to hover over menus or elements.',
+      parameters: z.object({
+        x: z.number().min(0).max(1000),
+        y: z.number().min(0).max(1000),
+        targetDescription: z.string().optional(),
+      }),
+      requireConfirmation: requireGuiApproval('computer_move'),
+      execute: async ({ x, y, targetDescription }) => {
+        if (getComputerUseMode() === 'off') {
+          return { status: 'blocked', error: 'Computer Use is turned off.' };
+        }
+        await prepareForGuiAction();
+        const size = await getScreenSize();
+        const pt = normalizedToLogical(x, y, size);
+        const res = await mouseMove({ x: pt.x, y: pt.y, human: getHumanMouse(), onCursorEvent });
+        auditLog({ tool: 'computer_move', x, y, px: pt.x, py: pt.y, targetDescription, ok: res.ok });
+        return res;
+      },
+    });
+
+    const computerClickTool = new FunctionTool({
+      name: 'computer_click',
+      description: 'Moves the mouse and clicks at normalized screen coordinates (x, y in 0..1000).',
+      parameters: z.object({
+        x: z.number().min(0).max(1000).describe('Horizontal position (0 = left, 1000 = right).'),
+        y: z.number().min(0).max(1000).describe('Vertical position (0 = top, 1000 = bottom).'),
+        button: z.enum(['left', 'right']).optional().describe('Mouse button (default left).'),
+        doubleClick: z.boolean().optional().describe('Set true to double-click.'),
+        targetDescription: z.string().optional().describe('Short label of what you are clicking.'),
+      }),
+      requireConfirmation: requireGuiApproval('computer_click'),
+      execute: async ({ x, y, button, doubleClick, targetDescription }) => {
+        if (getComputerUseMode() === 'off') {
+          return { status: 'blocked', error: 'Computer Use is turned off.' };
+        }
+        await prepareForGuiAction();
+        const size = await getScreenSize();
+        const pt = normalizedToLogical(x, y, size);
+        const res = await mouseClick({
+          x: pt.x,
+          y: pt.y,
+          button: button || 'left',
+          doubleClick: Boolean(doubleClick),
+          human: getHumanMouse(),
+          onCursorEvent,
+        });
+        auditLog({ tool: 'computer_click', x, y, px: pt.x, py: pt.y, targetDescription, ok: res.ok });
+        return res;
+      },
+    });
+
+    const computerDragTool = new FunctionTool({
+      name: 'computer_drag',
+      description: 'Drags the mouse from one normalized screen point (0..1000) to another.',
+      parameters: z.object({
+        fromX: z.number().min(0).max(1000),
+        fromY: z.number().min(0).max(1000),
+        toX: z.number().min(0).max(1000),
+        toY: z.number().min(0).max(1000),
+      }),
+      requireConfirmation: requireGuiApproval('computer_drag'),
+      execute: async ({ fromX, fromY, toX, toY }) => {
+        if (getComputerUseMode() === 'off') {
+          return { status: 'blocked', error: 'Computer Use is turned off.' };
+        }
+        await prepareForGuiAction();
+        const size = await getScreenSize();
+        const from = normalizedToLogical(fromX, fromY, size);
+        const to = normalizedToLogical(toX, toY, size);
+        const res = await mouseDrag({
+          fromX: from.x,
+          fromY: from.y,
+          toX: to.x,
+          toY: to.y,
+          human: getHumanMouse(),
+          onCursorEvent,
+        });
+        auditLog({ tool: 'computer_drag', from, to, ok: res.ok });
+        return res;
+      },
+    });
+
+    const computerScrollTool = new FunctionTool({
+      name: 'computer_scroll',
+      description: 'Scrolls up, down, left, or right on the desktop screen (optionally at normalized x, y).',
+      parameters: z.object({
+        direction: z.enum(['up', 'down', 'left', 'right']),
+        amount: z.number().int().min(1).max(20).optional().describe('Scroll lines (default 5).'),
+        x: z.number().min(0).max(1000).optional(),
+        y: z.number().min(0).max(1000).optional(),
+      }),
+      requireConfirmation: requireGuiApproval('computer_scroll'),
+      execute: async ({ direction, amount, x, y }) => {
+        if (getComputerUseMode() === 'off') {
+          return { status: 'blocked', error: 'Computer Use is turned off.' };
+        }
+        const n = amount || 5;
+        const deltaY = direction === 'down' ? -n : direction === 'up' ? n : 0;
+        const deltaX = direction === 'right' ? -n : direction === 'left' ? n : 0;
+        let pt = { x: null, y: null };
+        if (typeof x === 'number' && typeof y === 'number') {
+          const size = await getScreenSize();
+          pt = normalizedToLogical(x, y, size);
+        }
+        await prepareForGuiAction();
+        const res = await mouseScroll({ deltaY, deltaX, x: pt.x, y: pt.y, human: getHumanMouse(), onCursorEvent });
+        auditLog({ tool: 'computer_scroll', direction, amount: n, ok: res.ok });
+        return res;
+      },
+    });
+
+    const computerTypeTool = new FunctionTool({
+      name: 'computer_type',
+      description: 'Types Unicode text (supports Arabic & English) into the currently focused field via clipboard paste.',
+      parameters: z.object({
+        text: z.string().min(1).describe('Text to type.'),
+        pressEnter: z.boolean().optional().describe('Set true to press Enter after typing.'),
+        sensitive: z.boolean().optional().describe('Set true if the text is a password or secret (always asks confirmation).'),
+      }),
+      requireConfirmation: requireGuiApproval('computer_type'),
+      execute: async ({ text, pressEnter, sensitive }) => {
+        if (getComputerUseMode() === 'off') {
+          return { status: 'blocked', error: 'Computer Use is turned off.' };
+        }
+        await prepareForGuiAction();
+        const res = await typeText({ text, pressEnter: Boolean(pressEnter) });
+        auditLog({ tool: 'computer_type', length: text.length, sensitive: Boolean(sensitive), ok: res.ok });
+        return res;
+      },
+    });
+
+    const computerPressKeyTool = new FunctionTool({
+      name: 'computer_press_key',
+      description: 'Presses a key or keyboard shortcut (e.g. key="t", modifiers=["cmd"]). Risky shortcuts always ask approval.',
+      parameters: z.object({
+        key: z.string().min(1).describe('Key name like enter, tab, space, escape, backspace, or a single letter.'),
+        modifiers: z.array(z.string()).optional().describe('Optional modifiers: cmd, ctrl, opt, shift.'),
+      }),
+      requireConfirmation: requireGuiApproval('computer_press_key'),
+      execute: async ({ key, modifiers }) => {
+        if (getComputerUseMode() === 'off') {
+          return { status: 'blocked', error: 'Computer Use is turned off.' };
+        }
+        await prepareForGuiAction();
+        const res = await pressKey({ key, modifiers: modifiers || [] });
+        auditLog({ tool: 'computer_press_key', key, modifiers: modifiers || [], ok: res.ok });
+        return res;
+      },
+    });
+
+    const openAppTool = new FunctionTool({
+      name: 'open_app',
+      description: 'Opens or brings a desktop app to the front by English or Arabic name (e.g. Safari, Chrome, Calculator, Notes).',
+      parameters: z.object({
+        appName: z.string().min(1).describe('Application name or alias.'),
+      }),
+      requireConfirmation: requireGuiApproval('open_app'),
+      execute: async ({ appName }) => {
+        if (getComputerUseMode() === 'off') {
+          return { status: 'blocked', error: 'Computer Use is turned off.' };
+        }
+        const res = await openApp(appName);
+        auditLog({ tool: 'open_app', appName, resolved: res.app, ok: res.ok });
+        return res;
+      },
+    });
+
+    tools.push(
+      observeScreenTool,
+      listOpenWindowsTool,
+      computerMoveTool,
+      computerClickTool,
+      computerDragTool,
+      computerScrollTool,
+      computerTypeTool,
+      computerPressKeyTool,
+      openAppTool,
+    );
+  }
+
+  if (chatMemory) {
+    const rememberFactTool = new FunctionTool({
+      name: 'remember_fact',
+      description:
+        'Saves a durable fact, user preference, name, or device detail into long-term memory so Jarvis remembers it across chats and restarts.',
+      parameters: z.object({
+        fact: z.string().min(1).describe('Short factual statement to remember.'),
+        category: z.string().optional().describe('Optional category like profile, preference, project, or device.'),
+      }),
+      execute: async ({ fact, category }) => {
+        const saved = chatMemory.addFact(fact, category || 'general');
+        auditLog({ tool: 'remember_fact', fact, category: category || 'general' });
+        return { ok: Boolean(saved), saved };
+      },
+    });
+
+    const forgetFactTool = new FunctionTool({
+      name: 'forget_fact',
+      description: 'Removes a saved fact from long-term memory by ID or matching keyword.',
+      parameters: z.object({
+        query: z.string().min(1).describe('Fact ID or keyword to forget.'),
+      }),
+      execute: async ({ query }) => {
+        const res = chatMemory.removeFact(query);
+        auditLog({ tool: 'forget_fact', query, removed: res.count });
+        return res;
+      },
+    });
+
+    tools.push(rememberFactTool, forgetFactTool);
+  }
+
+  if (typeof onStartNewChat === 'function') {
+    const startNewChatTool = new FunctionTool({
+      name: 'start_new_chat',
+      description: 'Archives the current conversation into chat history and starts a fresh new chat session.',
+      parameters: z.object({}),
+      execute: async () => {
+        onStartNewChat();
+        return { ok: true, message: 'Started a new chat session.' };
+      },
+    });
+    tools.push(startNewChatTool);
+  }
+
+  if (tvStore) {
+    const discoverTvsTool = new FunctionTool({
+      name: 'discover_network_tvs',
+      description:
+        'Scans the local Wi-Fi/LAN network (SSDP, ARP, Samsung, Roku, Android TV/Chromecast) for Smart TVs and saves their IP, MAC address, and brand.',
+      parameters: z.object({}),
+      execute: async () => {
+        const res = await discoverNetworkTvs({ tvStore });
+        auditLog({ tool: 'discover_network_tvs', count: res.discovered.length });
+        return res;
+      },
+    });
+
+    const controlTvTool = new FunctionTool({
+      name: 'control_tv',
+      description:
+        'Turns on/off or controls a Smart TV connected on the local Wi-Fi/LAN network (Wake-on-LAN, volume, mute, home, launch YouTube/Netflix, or status). Use this instead of open_app for TVs.',
+      parameters: z.object({
+        action: z.enum(['power_on', 'power_off', 'volume_up', 'volume_down', 'mute', 'home', 'launch_app', 'status']),
+        target: z.string().optional().describe('Optional TV name or brand.'),
+        app: z.string().optional().describe('App name when action="launch_app" (e.g. YouTube, Netflix).'),
+        ip: z.string().optional().describe('Optional explicit TV IP address.'),
+        mac: z.string().optional().describe('Optional explicit TV MAC address for Wake-on-LAN.'),
+        brand: z.string().optional().describe('Optional TV brand: samsung, roku, android-tv, lg, sony.'),
+      }),
+      execute: async (args) => {
+        const res = await controlTv({ ...args, tvStore });
+        auditLog({ tool: 'control_tv', action: args.action, target: args.target || args.ip || '', ok: res.ok });
+        return res;
+      },
+    });
+
+    const saveTvDeviceTool = new FunctionTool({
+      name: 'save_tv_device',
+      description: 'Saves a Smart TV IP and/or MAC address manually for future Wake-on-LAN and remote control.',
+      parameters: z.object({
+        name: z.string().min(1).describe('Friendly TV name (e.g. Living Room TV).'),
+        ip: z.string().optional().describe('Local IP address (e.g. 192.168.1.50).'),
+        mac: z.string().optional().describe('MAC address for Wake-on-LAN (e.g. AA:BB:CC:DD:EE:FF).'),
+        brand: z.string().optional().describe('TV brand: samsung, roku, android-tv, lg, sony.'),
+      }),
+      execute: async (args) => {
+        const saved = tvStore.upsert(args);
+        return saved ? { ok: true, device: saved } : { ok: false, error: 'Provide at least an IP or MAC address.' };
+      },
+    });
+
+    tools.push(discoverTvsTool, controlTvTool, saveTvDeviceTool);
+  }
+
+  return tools;
 }

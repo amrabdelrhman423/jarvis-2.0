@@ -26,6 +26,36 @@ export function orderAudioInputs(devices = [], preferredId = '') {
   return inputs.sort((a, b) => score(a) - score(b));
 }
 
+export function detectTextLanguage(text) {
+  return /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/.test(String(text || '')) ? 'ar' : 'en';
+}
+
+export function selectBestVoice(voices = [], text = '', preferredLang = 'auto') {
+  const list = Array.isArray(voices) ? voices : [];
+  if (!list.length) return null;
+  const target =
+    preferredLang === 'ar'
+      ? 'ar'
+      : preferredLang === 'en'
+        ? 'en'
+        : detectTextLanguage(text);
+
+  if (target === 'ar') {
+    return (
+      list.find((v) => /^ar/i.test(v.lang) && /maged|majed|tariq|laila|mariam|hoda|naayf/i.test(v.name)) ||
+      list.find((v) => /^ar/i.test(v.lang)) ||
+      list[0]
+    );
+  }
+
+  return (
+    list.find((v) => /en-GB/i.test(v.lang) && /male|daniel|arthur|george|oliver|ryan/i.test(v.name)) ||
+    list.find((v) => /en-GB/i.test(v.lang)) ||
+    list.find((v) => /^en/i.test(v.lang)) ||
+    list[0]
+  );
+}
+
 export function createVoiceService(store) {
   const synth = typeof window !== 'undefined' && 'speechSynthesis' in window ? window.speechSynthesis : null;
   const SpeechRec =
@@ -34,6 +64,8 @@ export function createVoiceService(store) {
       : null;
 
   const isDesktop = typeof window !== 'undefined' && Boolean(window.jarvisDesktop?.isDesktop);
+  let voiceLanguage = 'auto';
+  let voicePreset = 'auto';
   let recognition = null;
   let mediaRecorder = null;
   let mediaStream = null;
@@ -42,6 +74,12 @@ export function createVoiceService(store) {
   let recordChunks = [];
   let recordTimeout = null;
   let pulseTimer = null;
+  let ttsAbortController = null;
+  let playbackAudioCtx = null;
+  let playbackSource = null;
+  let playbackMeterTimer = null;
+  let playbackTimeout = null;
+  let playbackResolve = null;
 
   function stopPulse() {
     if (pulseTimer !== null) {
@@ -63,19 +101,75 @@ export function createVoiceService(store) {
     }, 65);
   }
 
-  function pickJarvisVoice() {
+  function setLanguage(lang) {
+    const clean = String(lang || '').toLowerCase().trim();
+    voiceLanguage = clean === 'ar' || clean === 'en' ? clean : 'auto';
+  }
+
+  function getLanguage() {
+    return voiceLanguage;
+  }
+
+  function setVoicePreset(preset) {
+    const clean = String(preset || '').toLowerCase().trim();
+    const valid = ['auto', 'shakir', 'salma', 'andrew', 'hamed', 'ryan', 'system'];
+    voicePreset = valid.includes(clean) ? clean : 'auto';
+  }
+
+  function getVoicePreset() {
+    return voicePreset;
+  }
+
+  function pickJarvisVoice(text = '', langOverride = '') {
     if (!synth) return null;
     const voices = synth.getVoices ? synth.getVoices() : [];
     if (!voices.length) return null;
-    return (
-      voices.find((v) => /en-GB/i.test(v.lang) && /male|daniel|arthur|george|oliver|ryan/i.test(v.name)) ||
-      voices.find((v) => /en-GB/i.test(v.lang)) ||
-      voices.find((v) => /^en/i.test(v.lang)) ||
-      voices[0]
-    );
+    const effective = langOverride || voiceLanguage;
+    return selectBestVoice(voices, text, effective);
+  }
+
+  function cleanupNeuralPlayback() {
+    if (playbackTimeout !== null) {
+      clearTimeout(playbackTimeout);
+      playbackTimeout = null;
+    }
+    if (playbackMeterTimer !== null) {
+      clearInterval(playbackMeterTimer);
+      playbackMeterTimer = null;
+    }
+    if (playbackSource) {
+      try {
+        playbackSource.onended = null;
+        playbackSource.stop();
+        playbackSource.disconnect();
+      } catch {
+        // Ignore already-stopped source errors
+      }
+      playbackSource = null;
+    }
+    if (playbackAudioCtx) {
+      try {
+        playbackAudioCtx.close().catch(() => {});
+      } catch {
+        // Ignore close errors
+      }
+      playbackAudioCtx = null;
+    }
+    const resolveFn = playbackResolve;
+    playbackResolve = null;
+    if (resolveFn) resolveFn();
   }
 
   function cancelSpeech() {
+    if (ttsAbortController) {
+      try {
+        ttsAbortController.abort();
+      } catch {
+        // ignore abort errors
+      }
+      ttsAbortController = null;
+    }
+    cleanupNeuralPlayback();
     stopPulse();
     if (synth && typeof synth.cancel === 'function') {
       try {
@@ -86,14 +180,8 @@ export function createVoiceService(store) {
     }
   }
 
-  function speak(text) {
-    const clean = String(text || '').trim();
-    if (!clean || !store.getState().voiceEnabled || !synth) {
-      return Promise.resolve();
-    }
-
-    cancelSpeech();
-
+  function speakWithSystem(clean, effectiveLang) {
+    if (!synth) return Promise.resolve();
     return new Promise((resolve) => {
       let settled = false;
       const done = () => {
@@ -105,10 +193,17 @@ export function createVoiceService(store) {
 
       try {
         const utterance = new SpeechSynthesisUtterance(clean);
-        const preferred = pickJarvisVoice();
+        const target =
+          effectiveLang === 'ar'
+            ? 'ar'
+            : effectiveLang === 'en'
+              ? 'en'
+              : detectTextLanguage(clean);
+        const preferred = pickJarvisVoice(clean, effectiveLang);
         if (preferred) utterance.voice = preferred;
-        utterance.rate = 1.0;
-        utterance.pitch = 0.92;
+        utterance.lang = preferred?.lang || (target === 'ar' ? 'ar-EG' : 'en-GB');
+        utterance.rate = target === 'ar' ? 0.98 : 1.0;
+        utterance.pitch = target === 'ar' ? 1.0 : 0.92;
         utterance.volume = 0.95;
 
         utterance.onstart = () => startPulse();
@@ -125,6 +220,120 @@ export function createVoiceService(store) {
         done();
       }
     });
+  }
+
+  async function speakWithNeural(clean, activePreset, effectiveLang) {
+    const AudioCtx = globalThis.AudioContext || globalThis.webkitAudioContext;
+    if (!AudioCtx || typeof fetch !== 'function') {
+      return false;
+    }
+    const ac = new AbortController();
+    ttsAbortController = ac;
+    try {
+      const res = await fetch('/api/tts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text: clean,
+          voicePreset: activePreset,
+          language: effectiveLang,
+        }),
+        signal: ac.signal,
+      });
+      if (!res.ok) {
+        return false;
+      }
+      const arrayBuf = await res.arrayBuffer();
+      if (ac.signal.aborted) {
+        return true;
+      }
+
+      const audioCtx = new AudioCtx();
+      playbackAudioCtx = audioCtx;
+      if (audioCtx.state === 'suspended') {
+        await audioCtx.resume().catch(() => {});
+      }
+      const audioBuffer = await audioCtx.decodeAudioData(arrayBuf.slice(0));
+      if (ac.signal.aborted) {
+        cleanupNeuralPlayback();
+        return true;
+      }
+
+      const source = audioCtx.createBufferSource();
+      source.buffer = audioBuffer;
+      const analyser = audioCtx.createAnalyser();
+      analyser.fftSize = 256;
+      source.connect(analyser);
+      analyser.connect(audioCtx.destination);
+      playbackSource = source;
+
+      const data = new Uint8Array(analyser.frequencyBinCount);
+      store.setSpeaking(true);
+
+      await new Promise((resolve) => {
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          stopPulse();
+          cleanupNeuralPlayback();
+          resolve();
+        };
+        playbackResolve = finish;
+
+        playbackMeterTimer = setInterval(() => {
+          if (settled) return;
+          analyser.getByteTimeDomainData(data);
+          let sumSq = 0;
+          for (let i = 0; i < data.length; i++) {
+            const norm = (data[i] - 128) / 128;
+            sumSq += norm * norm;
+          }
+          const rms = Math.sqrt(sumSq / data.length);
+          const level = Math.min(1, Math.max(0.08, rms * 3.8));
+          store.setAudioLevel(level);
+        }, 40);
+
+        source.onended = finish;
+        source.start(0);
+
+        const maxMs = Math.min(45000, Math.max(2500, Math.ceil(audioBuffer.duration * 1000) + 800));
+        playbackTimeout = setTimeout(finish, maxMs);
+      });
+
+      return true;
+    } catch (err) {
+      if (ac.signal.aborted || err?.name === 'AbortError') {
+        return true;
+      }
+      cleanupNeuralPlayback();
+      return false;
+    } finally {
+      if (ttsAbortController === ac) {
+        ttsAbortController = null;
+      }
+    }
+  }
+
+  async function speak(text, { lang, voicePreset: presetOverride, ignoreVoiceToggle = false } = {}) {
+    const clean = String(text || '').trim();
+    if (!clean || (!ignoreVoiceToggle && !store.getState().voiceEnabled)) {
+      return;
+    }
+
+    cancelSpeech();
+
+    const effectiveLang = lang || voiceLanguage;
+    const activePreset = presetOverride || voicePreset || 'auto';
+    const isHttpOrigin =
+      typeof globalThis.location !== 'undefined' && /^https?:$/.test(globalThis.location.protocol);
+
+    if (activePreset !== 'system' && isHttpOrigin) {
+      const ok = await speakWithNeural(clean, activePreset, effectiveLang);
+      if (ok) return;
+    }
+
+    await speakWithSystem(clean, effectiveLang);
   }
 
   function cleanupMediaRecorder() {
@@ -262,7 +471,7 @@ export function createVoiceService(store) {
     }
 
     const detail = lastErr?.message || lastErr?.name || 'No working microphone found';
-    throw new Error(`${detail}. Check Windows Sound Input (or Bluetooth headset) and try selecting a microphone in Settings.`);
+    throw new Error(`${detail}. Check your system Sound Input settings (or Bluetooth headset) and try selecting a microphone in Settings.`);
   }
 
   async function listAudioInputs() {
@@ -356,7 +565,7 @@ export function createVoiceService(store) {
             const res = await fetch('/api/transcribe', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ audioBase64, mimeType, groqKey, geminiKey }),
+              body: JSON.stringify({ audioBase64, mimeType, groqKey, geminiKey, language: voiceLanguage }),
             });
             const data = await res.json().catch(() => ({}));
             onStateChange?.('idle');
@@ -410,7 +619,7 @@ export function createVoiceService(store) {
     stopListening();
     try {
       recognition = new SpeechRec();
-      recognition.lang = 'en-US';
+      recognition.lang = voiceLanguage === 'ar' ? 'ar-EG' : 'en-US';
       recognition.interimResults = false;
       recognition.maxAlternatives = 1;
 
@@ -474,6 +683,10 @@ export function createVoiceService(store) {
     stopListening,
     toggleListening,
     listAudioInputs,
+    setLanguage,
+    getLanguage,
+    setVoicePreset,
+    getVoicePreset,
     isSttSupported: isDesktop
       ? Boolean(typeof navigator !== 'undefined' && navigator?.mediaDevices?.getUserMedia && typeof MediaRecorder !== 'undefined')
       : Boolean(SpeechRec),

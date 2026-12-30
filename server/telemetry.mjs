@@ -20,6 +20,7 @@ let cachedGpu = { value: null, at: 0 };
 let cachedBattery = { value: null, at: 0 };
 let cachedWorkspace = { value: null, at: 0, rootsKey: '' };
 let netProbeInFlight = false;
+let lastNetProbeAt = 0;
 let lastNetMbps = 0;
 let lastNetAdapter = '';
 
@@ -421,7 +422,9 @@ function updateNetSample(adapter, bytes) {
 }
 
 function refreshNetThroughputAsync() {
-  if (netProbeInFlight) return;
+  const now = Date.now();
+  if (netProbeInFlight || now - lastNetProbeAt < 5000) return;
+  lastNetProbeAt = now;
   netProbeInFlight = true;
   const promise =
     process.platform === 'darwin'

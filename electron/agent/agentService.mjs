@@ -6,6 +6,10 @@ import { createDevTools, buildApprovalPreview } from './tools.mjs';
 import { createDevAgent, DEFAULT_AGENT_MODEL } from './devAgent.mjs';
 import { detectDevEnvironment } from './envDetect.mjs';
 import { createTaskStore } from '../../server/taskStore.mjs';
+import { classifyGuiRisk, mouseScroll, openApp, pressKey, setSystemVolume, typeText } from './computerUse.mjs';
+import { executeInstantCommand, parseInstantCommand } from './instantCommands.mjs';
+import { createChatMemoryStore } from './chatMemory.mjs';
+import { createTvStore } from './tvControl.mjs';
 
 const APP_NAME = 'jarvis_dev_agent';
 const USER_ID = 'local_dev';
@@ -17,18 +21,29 @@ export function createAgentService({
   model = DEFAULT_AGENT_MODEL,
   commandTimeoutSec = 60,
   speakReplies = true,
+  voiceLanguage = 'auto',
+  voicePreset = 'auto',
+  perfMode = 'balanced',
+  computerUseMode = 'drive',
+  humanMouse = true,
   clapWake = true,
   clapSensitivity = 'medium',
   clapAutoCall = true,
   openAtLogin = false,
   auditLogPath = null,
   taskFilePath = null,
+  chatMemoryPath = null,
+  tvStorePath = null,
   onTasksChanged = () => {},
   approvalTimeoutMs = DEFAULT_APPROVAL_TIMEOUT_MS,
   onEvent = () => {},
   onHudScene = () => {},
   openFolderFn = null,
   openUrlFn = null,
+  hideForComputerUse = async () => {},
+  restoreAfterComputerUse = () => {},
+  onCursorEvent = null,
+  setOverlayVisible = () => {},
   runnerFactory = null, // Injectable for unit tests
 } = {}) {
   const initialRoots = Array.isArray(roots) && roots.length ? roots : [getDefaultRoot()];
@@ -51,6 +66,19 @@ export function createAgentService({
     model: model || DEFAULT_AGENT_MODEL,
     commandTimeoutSec: Number(commandTimeoutSec) || 60,
     speakReplies: speakReplies !== false,
+    voiceLanguage: ['auto', 'ar', 'en'].includes(String(voiceLanguage || '').toLowerCase())
+      ? String(voiceLanguage).toLowerCase()
+      : 'auto',
+    voicePreset: ['auto', 'shakir', 'salma', 'andrew', 'hamed', 'ryan', 'system'].includes(String(voicePreset || '').toLowerCase())
+      ? String(voicePreset).toLowerCase()
+      : 'auto',
+    perfMode: ['eco', 'balanced', 'high'].includes(String(perfMode || '').toLowerCase())
+      ? String(perfMode).toLowerCase()
+      : 'balanced',
+    computerUseMode: ['off', 'confirm', 'drive'].includes(String(computerUseMode || '').toLowerCase())
+      ? String(computerUseMode).toLowerCase()
+      : 'drive',
+    humanMouse: humanMouse !== false,
     clapWake: clapWake !== false,
     clapSensitivity: ['low', 'medium', 'high'].includes(String(clapSensitivity || '').toLowerCase())
       ? String(clapSensitivity).toLowerCase()
@@ -69,6 +97,11 @@ export function createAgentService({
         : 'Linux PC (probing...)';
   let activeAbortController = null;
   let isBusy = false;
+  let lastInstantAction = null;
+  let turnScreenshotCount = 0;
+  let pendingNewChat = false;
+  const chatMemory = chatMemoryPath ? createChatMemoryStore(chatMemoryPath) : null;
+  const tvStore = tvStorePath ? createTvStore(tvStorePath) : null;
   const messageQueue = [];
   const pendingApprovals = new Map(); // confirmCallId -> { timer, originalCall }
 
@@ -123,6 +156,22 @@ export function createAgentService({
       getActiveCwd: () => settings.activeCwd || workspace.roots[0],
       taskStore,
       onTasksChanged,
+      chatMemory,
+      onStartNewChat: () => {
+        pendingNewChat = true;
+      },
+      tvStore,
+      getComputerUseMode: () => settings.computerUseMode,
+      getHumanMouse: () => settings.humanMouse,
+      onCursorEvent,
+      setOverlayVisible,
+      onScreenshot: (payload) => onEvent({ type: 'screenshot', ...payload }),
+      prepareForGuiAction: hideForComputerUse,
+      getScreenshotCount: () => turnScreenshotCount,
+      incScreenshotCount: () => {
+        turnScreenshotCount += 1;
+        return turnScreenshotCount;
+      },
     });
 
     const agent = createDevAgent({
@@ -131,6 +180,7 @@ export function createAgentService({
       roots: workspace.roots,
       activeCwd: settings.activeCwd,
       envSummary,
+      memoryContext: chatMemory?.buildMemoryContext() || '',
     });
 
     runner = new InMemoryRunner({ agent, appName: APP_NAME });
@@ -189,6 +239,7 @@ export function createAgentService({
               const orig = fc.args?.originalFunctionCall || { name: 'unknown', args: {} };
               const preview = buildApprovalPreview(orig.name, orig.args || {}, workspace, settings.activeCwd);
               registerPendingApproval(fc.id, orig);
+              restoreAfterComputerUse();
               onEvent({
                 type: 'approval_request',
                 id: fc.id,
@@ -217,10 +268,15 @@ export function createAgentService({
               });
             }
           } else if (typeof part.text === 'string' && part.text.trim()) {
+            const assistantText = part.text.trim();
+            if (chatMemory) {
+              chatMemory.appendMessage('assistant', assistantText);
+              onEvent({ type: 'sessions_changed' });
+            }
             onEvent({
               type: 'text',
               author: ev.author || 'jarvis_dev',
-              text: part.text.trim(),
+              text: assistantText,
             });
           }
         }
@@ -236,6 +292,11 @@ export function createAgentService({
       activeAbortController = null;
       isBusy = false;
       if (!pausedForApproval) {
+        restoreAfterComputerUse();
+        if (pendingNewChat) {
+          pendingNewChat = false;
+          startNewChat({ notifyReset: false });
+        }
         onEvent({ type: 'done' });
         flushQueue();
       }
@@ -253,6 +314,71 @@ export function createAgentService({
   function send(text) {
     const clean = String(text || '').trim();
     if (!clean) return Promise.resolve({ ok: false, error: 'Empty instruction' });
+    turnScreenshotCount = 0;
+
+    const instant = parseInstantCommand(clean, lastInstantAction);
+    if (instant?.kind === 'stop') {
+      cancel();
+      onEvent({ type: 'text', text: instant.isAr ? 'وقّفت كل حاجة فورًا.' : 'Stopped immediately.' });
+      onEvent({ type: 'done' });
+      return Promise.resolve({ ok: true, instant: true, stopped: true });
+    }
+
+    if (instant?.kind === 'new_chat') {
+      startNewChat({ notifyReset: true });
+      const msg = instant.isAr ? 'فتحت لك شات جديد! أقدر أساعدك في إيه؟' : 'Started a fresh chat! How can I help?';
+      onEvent({ type: 'text', text: msg });
+      onEvent({ type: 'done' });
+      return Promise.resolve({ ok: true, instant: true, newChat: true });
+    }
+
+    if (
+      instant &&
+      !isBusy &&
+      pendingApprovals.size === 0 &&
+      settings.computerUseMode !== 'off' &&
+      (settings.computerUseMode === 'drive' || instant.kind === 'volume' || instant.kind === 'open_app')
+    ) {
+      const toolForRisk =
+        instant.kind === 'scroll'
+          ? 'computer_scroll'
+          : instant.kind === 'press_key'
+            ? 'computer_press_key'
+            : instant.kind === 'type'
+              ? 'computer_type'
+              : instant.kind === 'open_app'
+                ? 'open_app'
+                : 'system_volume';
+      const risk =
+        toolForRisk === 'system_volume'
+          ? { level: 'safe' }
+          : classifyGuiRisk(toolForRisk, instant, settings.computerUseMode);
+
+      if (risk.level === 'safe' || (instant.kind === 'open_app' && settings.computerUseMode !== 'off')) {
+        const callId = `instant-${Date.now()}`;
+        onEvent({ type: 'tool_call', id: callId, name: toolForRisk, args: instant });
+        const needsHide = ['scroll', 'press_key', 'type'].includes(instant.kind);
+        return (needsHide ? hideForComputerUse() : Promise.resolve())
+          .then(() =>
+            executeInstantCommand(instant, {
+              mouseScroll: (opts) => mouseScroll({ ...opts, human: settings.humanMouse, onCursorEvent }),
+              pressKey,
+              typeText,
+              openApp,
+              setSystemVolume,
+            }),
+          )
+          .then((res) => {
+            if (res.ok && ['scroll', 'press_key', 'volume'].includes(instant.kind)) {
+              lastInstantAction = instant;
+            }
+            onEvent({ type: 'tool_result', id: callId, name: res.tool, result: res.result });
+            onEvent({ type: 'text', text: res.speech });
+            onEvent({ type: 'done' });
+            return { ok: res.ok, instant: true };
+          });
+      }
+    }
 
     if (!runnerFactory && !process.env.GEMINI_API_KEY) {
       const msg = 'GEMINI_API_KEY is not configured. Open Settings (or .env) and add your Gemini API key.';
@@ -266,6 +392,11 @@ export function createAgentService({
         messageQueue.push({ text: clean, resolve: () => resolve({ ok: true, queued: true }), reject });
         onEvent({ type: 'queued', text: clean });
       });
+    }
+
+    if (chatMemory) {
+      chatMemory.appendMessage('user', clean);
+      onEvent({ type: 'sessions_changed' });
     }
 
     return consumeStream({ role: 'user', parts: [{ text: clean }] }).then(() => ({ ok: true }));
@@ -306,6 +437,7 @@ export function createAgentService({
   function cancel() {
     messageQueue.length = 0;
     clearPendingApprovals('cancel');
+    restoreAfterComputerUse();
     if (activeAbortController) {
       activeAbortController.abort();
       return { ok: true, cancelled: true };
@@ -313,12 +445,48 @@ export function createAgentService({
     return { ok: true, cancelled: false };
   }
 
-  async function reset() {
+  function startNewChat({ notifyReset = true } = {}) {
     cancel();
     runner = null;
     sessionId = null;
-    onEvent({ type: 'reset' });
-    return { ok: true };
+    turnScreenshotCount = 0;
+    const session = chatMemory ? chatMemory.startNewSession() : null;
+    if (notifyReset) {
+      onEvent({ type: 'reset', session });
+    }
+    onEvent({ type: 'sessions_changed' });
+    return { ok: true, session };
+  }
+
+  async function reset() {
+    return startNewChat({ notifyReset: true });
+  }
+
+  function listSessions() {
+    return chatMemory ? chatMemory.listSessions() : [];
+  }
+
+  function getActiveMessages() {
+    return chatMemory ? chatMemory.getActiveSession()?.messages || [] : [];
+  }
+
+  function selectSession(id) {
+    if (!chatMemory) return { ok: false, error: 'Chat memory not enabled' };
+    const found = chatMemory.selectSession(id);
+    if (!found) return { ok: false, error: 'Chat session not found' };
+    cancel();
+    runner = null;
+    sessionId = null;
+    onEvent({ type: 'sessions_changed' });
+    return { ok: true, session: found };
+  }
+
+  function listFacts() {
+    return chatMemory ? chatMemory.listFacts() : [];
+  }
+
+  function removeFact(idOrQuery) {
+    return chatMemory ? chatMemory.removeFact(idOrQuery) : { removed: false, count: 0 };
   }
 
   function getSettings() {
@@ -352,6 +520,21 @@ export function createAgentService({
     if (typeof patch.speakReplies === 'boolean') {
       next.speakReplies = patch.speakReplies;
     }
+    if (['auto', 'ar', 'en'].includes(String(patch.voiceLanguage || '').toLowerCase())) {
+      next.voiceLanguage = String(patch.voiceLanguage).toLowerCase();
+    }
+    if (['auto', 'shakir', 'salma', 'andrew', 'hamed', 'ryan', 'system'].includes(String(patch.voicePreset || '').toLowerCase())) {
+      next.voicePreset = String(patch.voicePreset).toLowerCase();
+    }
+    if (['eco', 'balanced', 'high'].includes(String(patch.perfMode || '').toLowerCase())) {
+      next.perfMode = String(patch.perfMode).toLowerCase();
+    }
+    if (['off', 'confirm', 'drive'].includes(String(patch.computerUseMode || '').toLowerCase())) {
+      next.computerUseMode = String(patch.computerUseMode).toLowerCase();
+    }
+    if (typeof patch.humanMouse === 'boolean') {
+      next.humanMouse = patch.humanMouse;
+    }
     const existing =
       next.model !== settings.model ||
       next.activeCwd !== settings.activeCwd ||
@@ -380,6 +563,12 @@ export function createAgentService({
     respondApproval,
     cancel,
     reset,
+    startNewChat,
+    listSessions,
+    getActiveMessages,
+    selectSession,
+    listFacts,
+    removeFact,
     getSettings,
     updateSettings,
     getStatus: () => ({

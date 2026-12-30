@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Jarvis Cursor Overlay</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: transparent;
+      pointer-events: none;
+      user-select: none;
+    }
+    canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+      pointer-events: none;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="overlay-canvas"></canvas>
+  <script>
+    const canvas = document.getElementById('overlay-canvas');
+    const ctx = canvas.getContext('2d');
+
+    let w = window.innerWidth;
+    let h = window.innerHeight;
+    let dpr = Math.min(2, window.devicePixelRatio || 1);
+
+    function resize() {
+      w = window.innerWidth;
+      h = window.innerHeight;
+      dpr = Math.min(2, window.devicePixelRatio || 1);
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    resize();
+    window.addEventListener('resize', resize);
+
+    let rafId = null;
+    let lastTs = 0;
+
+    // Virtual cursor state
+    let cursor = { x: w * 0.5, y: h * 0.5, alpha: 0, targetAlpha: 0, label: '', color: '#00ff88', spin: 0 };
+    let glide = null; // { points, elapsed, totalMs, from }
+    let lastActionAt = 0;
+    const trail = []; // { x, y, life }
+    const ripples = []; // { x, y, r, maxR, alpha, color }
+    const sparks = []; // { x, y, vx, vy, life, color }
+    const chevrons = []; // { x, y, dir, life }
+    let scanAnim = null; // { progress }
+
+    function ensureLoop() {
+      if (rafId !== null) return;
+      lastTs = 0;
+      rafId = requestAnimationFrame(tick);
+    }
+
+    function startGlide(cmd) {
+      const pts = Array.isArray(cmd.points) && cmd.points.length
+        ? cmd.points
+        : [{ x: cmd.to?.x ?? cursor.x, y: cmd.to?.y ?? cursor.y, delaySec: 0.25 }];
+      const from = cmd.from || { x: cursor.x, y: cursor.y };
+      const totalMs = Math.max(80, pts.reduce((acc, p) => acc + Math.max(8, (p.delaySec || 0.015) * 1000), 0));
+      glide = { points: pts, elapsed: 0, totalMs, from };
+      cursor.x = from.x;
+      cursor.y = from.y;
+      cursor.targetAlpha = 1;
+      cursor.alpha = Math.max(cursor.alpha, 0.35);
+      cursor.label = cmd.label || 'JARVIS';
+      cursor.color = cmd.color || '#00ff88';
+      lastActionAt = performance.now();
+      ensureLoop();
+    }
+
+    function triggerClick(cmd) {
+      const x = cmd.x ?? cursor.x;
+      const y = cmd.y ?? cursor.y;
+      const isRight = cmd.button === 'right';
+      const color = isRight ? '#f59e0b' : '#00ff88';
+      cursor.x = x;
+      cursor.y = y;
+      cursor.targetAlpha = 1;
+      cursor.alpha = 1;
+      cursor.color = color;
+      cursor.label = cmd.doubleClick ? 'JARVIS · 2× CLICK' : isRight ? 'JARVIS · RIGHT CLICK' : 'JARVIS · CLICK';
+      lastActionAt = performance.now();
+
+      ripples.push({ x, y, r: 6, maxR: 54, alpha: 0.95, color });
+      if (cmd.doubleClick) {
+        ripples.push({ x, y, r: -8, maxR: 68, alpha: 0.85, color });
+      }
+      for (let i = 0; i < 12; i++) {
+        const a = (i / 12) * Math.PI * 2 + Math.random() * 0.3;
+        const speed = 45 + Math.random() * 90;
+        sparks.push({ x, y, vx: Math.cos(a) * speed, vy: Math.sin(a) * speed, life: 1, color });
+      }
+      ensureLoop();
+    }
+
+    function triggerScroll(cmd) {
+      const x = cmd.x ?? cursor.x;
+      const y = cmd.y ?? cursor.y;
+      cursor.targetAlpha = 1;
+      cursor.label = `JARVIS · SCROLL ${String(cmd.direction || 'down').toUpperCase()}`;
+      lastActionAt = performance.now();
+      for (let i = 0; i < 3; i++) {
+        chevrons.push({ x, y, dir: cmd.direction || 'down', life: 1 + i * 0.25 });
+      }
+      ensureLoop();
+    }
+
+    function triggerScan() {
+      scanAnim = { progress: 0 };
+      ensureLoop();
+    }
+
+    function drawJarvisPointer(x, y, alpha, spin, color, label) {
+      if (alpha <= 0.02) return;
+      ctx.save();
+      ctx.globalAlpha = alpha;
+
+      // Rotating mini arc-reactor halo behind pointer tip
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(spin);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.6;
+      ctx.shadowColor = color;
+      ctx.shadowBlur = 12;
+      ctx.beginPath();
+      ctx.arc(0, 0, 14, 0, Math.PI * 1.15);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(0, 0, 14, Math.PI * 1.35, Math.PI * 1.85);
+      ctx.stroke();
+      ctx.restore();
+
+      // Core glowing dot right on exact click target
+      ctx.fillStyle = '#eafff5';
+      ctx.shadowColor = color;
+      ctx.shadowBlur = 14;
+      ctx.beginPath();
+      ctx.arc(x, y, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Sleek holographic arrow pointer
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.fillStyle = 'rgba(2, 18, 12, 0.88)';
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2;
+      ctx.shadowColor = color;
+      ctx.shadowBlur = 16;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(0, 22);
+      ctx.lineTo(6.5, 17);
+      ctx.lineTo(13, 25);
+      ctx.lineTo(16.5, 22.5);
+      ctx.lineTo(10, 14.5);
+      ctx.lineTo(17, 13.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+
+      // Floating status pill
+      if (label) {
+        ctx.font = '600 10px ui-monospace, SFMono-Regular, Menlo, monospace';
+        const tw = ctx.measureText(label).width;
+        const px = Math.min(w - tw - 22, x + 20);
+        const py = Math.max(18, y + 18);
+        ctx.fillStyle = 'rgba(2, 14, 10, 0.82)';
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1;
+        ctx.shadowBlur = 0;
+        ctx.beginPath();
+        ctx.roundRect(px, py, tw + 14, 20, 4);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#d9ffec';
+        ctx.fillText(label, px + 7, py + 13.5);
+      }
+
+      ctx.restore();
+    }
+
+    function tick(ts) {
+      if (!lastTs) lastTs = ts;
+      const dt = Math.min(0.05, Math.max(0.001, (ts - lastTs) / 1000));
+      lastTs = ts;
+
+      ctx.clearRect(0, 0, w, h);
+
+      // Update glide trajectory
+      if (glide) {
+        glide.elapsed += dt * 1000;
+        const ratio = Math.min(1, glide.elapsed / glide.totalMs);
+        const idx = Math.min(glide.points.length - 1, Math.floor(ratio * glide.points.length));
+        const pt = glide.points[idx];
+        cursor.x = pt.x;
+        cursor.y = pt.y;
+        trail.push({ x: cursor.x, y: cursor.y, life: 1, color: cursor.color });
+        lastActionAt = ts;
+        if (ratio >= 1) {
+          glide = null;
+        }
+      }
+
+      // Auto-fade when idle
+      if (!glide && ts - lastActionAt > 1100) {
+        cursor.targetAlpha = 0;
+      }
+      cursor.alpha += (cursor.targetAlpha - cursor.alpha) * Math.min(1, dt * 8);
+      cursor.spin += dt * 2.8;
+
+      // Draw energy comet trail
+      for (let i = trail.length - 1; i >= 0; i--) {
+        const t = trail[i];
+        t.life -= dt * 2.8;
+        if (t.life <= 0) {
+          trail.splice(i, 1);
+          continue;
+        }
+        ctx.save();
+        ctx.globalAlpha = t.life * 0.55;
+        ctx.fillStyle = t.color || '#00ff88';
+        ctx.shadowColor = t.color || '#00ff88';
+        ctx.shadowBlur = 8;
+        ctx.beginPath();
+        ctx.arc(t.x, t.y, 1.8 + t.life * 3.4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // Draw click shockwave ripples
+      for (let i = ripples.length - 1; i >= 0; i--) {
+        const r = ripples[i];
+        r.r += dt * 145;
+        r.alpha -= dt * 1.9;
+        if (r.alpha <= 0) {
+          ripples.splice(i, 1);
+          continue;
+        }
+        if (r.r > 0) {
+          ctx.save();
+          ctx.globalAlpha = r.alpha;
+          ctx.strokeStyle = r.color;
+          ctx.lineWidth = 2.4;
+          ctx.shadowColor = r.color;
+          ctx.shadowBlur = 12;
+          ctx.beginPath();
+          ctx.arc(r.x, r.y, r.r, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+
+      // Draw click spark particles
+      for (let i = sparks.length - 1; i >= 0; i--) {
+        const s = sparks[i];
+        s.x += s.vx * dt;
+        s.y += s.vy * dt;
+        s.vx *= 0.92;
+        s.vy *= 0.92;
+        s.life -= dt * 2.2;
+        if (s.life <= 0) {
+          sparks.splice(i, 1);
+          continue;
+        }
+        ctx.save();
+        ctx.globalAlpha = s.life;
+        ctx.fillStyle = '#eafff5';
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, 2 * s.life + 0.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // Draw scroll directional chevrons
+      for (let i = chevrons.length - 1; i >= 0; i--) {
+        const c = chevrons[i];
+        c.life -= dt * 1.6;
+        if (c.life <= 0) {
+          chevrons.splice(i, 1);
+          continue;
+        }
+        const offset = (1.25 - c.life) * 44;
+        const ox = c.dir === 'right' ? offset : c.dir === 'left' ? -offset : 0;
+        const oy = c.dir === 'down' ? offset : c.dir === 'up' ? -offset : 0;
+        const glyph = c.dir === 'up' ? '▲' : c.dir === 'left' ? '◄' : c.dir === 'right' ? '►' : '▼';
+        ctx.save();
+        ctx.globalAlpha = Math.min(1, c.life);
+        ctx.font = 'bold 14px ui-monospace, SFMono-Regular, Menlo, monospace';
+        ctx.fillStyle = '#00ff88';
+        ctx.shadowColor = '#00ff88';
+        ctx.shadowBlur = 10;
+        ctx.fillText(glyph, c.x + ox - 6, c.y + oy + 5);
+        ctx.restore();
+      }
+
+      // Draw subtle screen scanline sweep after screenshot
+      if (scanAnim) {
+        scanAnim.progress += dt * 1.9;
+        if (scanAnim.progress >= 1) {
+          scanAnim = null;
+        } else {
+          const sy = scanAnim.progress * h;
+          const grad = ctx.createLinearGradient(0, sy - 42, 0, sy + 6);
+          grad.addColorStop(0, 'rgba(0, 255, 136, 0)');
+          grad.addColorStop(0.85, 'rgba(0, 255, 136, 0.22)');
+          grad.addColorStop(1, 'rgba(140, 255, 199, 0.55)');
+          ctx.fillStyle = grad;
+          ctx.fillRect(0, sy - 42, w, 48);
+        }
+      }
+
+      drawJarvisPointer(cursor.x, cursor.y, cursor.alpha, cursor.spin, cursor.color, cursor.label);
+
+      const busy = glide || trail.length || ripples.length || sparks.length || chevrons.length || scanAnim || cursor.alpha > 0.02 || cursor.targetAlpha > 0;
+      if (busy) {
+        rafId = requestAnimationFrame(tick);
+      } else {
+        rafId = null;
+        ctx.clearRect(0, 0, w, h);
+      }
+    }
+
+    if (window.jarvisOverlay?.onCommand) {
+      window.jarvisOverlay.onCommand((cmd) => {
+        if (!cmd || typeof cmd !== 'object') return;
+        if (cmd.type === 'glide') startGlide(cmd);
+        else if (cmd.type === 'click') triggerClick(cmd);
+        else if (cmd.type === 'scroll') triggerScroll(cmd);
+        else if (cmd.type === 'scan') triggerScan();
+        else if (cmd.type === 'hide') {
+          glide = null;
+          cursor.targetAlpha = 0;
+          ensureLoop();
+        }
+      });
+    }
+  </script>
+</body>
+</html>

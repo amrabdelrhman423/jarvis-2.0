@@ -104,6 +104,7 @@
             <span id="pill-gemini-key" class="key-pill">Checking keys…</span>
             <span id="pill-stt-ready" class="key-pill">Voice STT</span>
             <button id="pill-clap-wake" type="button" class="key-pill" title="Toggle double-clap wake">Clap Wake</button>
+            <button id="pill-computer-use" type="button" class="key-pill is-ok" title="Cycle Computer Use mode (Off / Safe / Drive)">Computer: Drive ⚡</button>
           </div>
         </div>
       </aside>
@@ -127,7 +128,7 @@
         </div>
 
         <div class="agent-holo-bottom">
-          <p id="agent-holo-subtitle" class="agent-holo-subtitle">Standing by. Press the orb or Ctrl+Alt+Space to speak.</p>
+          <p id="agent-holo-subtitle" class="agent-holo-subtitle" dir="auto">Standing by. Press the orb or Ctrl+Alt+Space to speak.</p>
 
           <div class="agent-call-controls">
             <button id="agent-ptt-btn" class="agent-ptt-btn" type="button" title="Click or press Ctrl+Alt+Space">
@@ -152,12 +153,14 @@
           <div class="agent-title-group">
             <span class="agent-stage-title">Jarvis Assistant</span>
             <select id="agent-model-inline" class="agent-model-select" aria-label="Response mode">
-              <option value="gemini-3.5-flash-lite">Fast Mode</option>
-              <option value="gemini-3-flash-preview">Deep Mode</option>
+              <option value="gemini-3.5-flash-lite">Fast · 3.5 Lite</option>
+              <option value="gemini-3.1-flash-lite">Lite · 3.1 Lite</option>
+              <option value="gemini-3-flash-preview">Deep · 3 Flash</option>
             </select>
             <span id="agent-status-badge" class="panel-badge">READY</span>
           </div>
           <div class="agent-header-actions">
+            <select id="agent-session-select" class="agent-model-select" aria-label="Chat history" title="Switch saved chat"></select>
             <button id="agent-expand-btn" class="icon-btn" type="button" title="Expand or collapse chat panel">⇔</button>
             <button id="agent-stop-btn" class="icon-btn" type="button" disabled>Stop</button>
             <button id="agent-reset-btn" class="icon-btn" type="button">New</button>
@@ -170,6 +173,7 @@
           <textarea
             id="agent-input"
             rows="1"
+            dir="auto"
             placeholder="Give Jarvis a dev instruction… (Enter to send, Ctrl+Alt+Space for mic)"
             aria-label="Developer instruction for Jarvis"
           ></textarea>
@@ -238,7 +242,7 @@
           <div id="metric-sublabel">REAL PC TELEMETRY READY</div>
         </div>
 
-        <p id="subtitle-text">Hey Jarvis, give me a system briefing.</p>
+        <p id="subtitle-text" dir="auto">Hey Jarvis, give me a system briefing.</p>
         <div class="standby-hint">Click core or press Play Briefing</div>
 
         <div id="action-bar">
@@ -284,7 +288,7 @@
             <span id="tasks-badge" class="panel-badge">0 OPEN</span>
           </div>
           <form id="task-add-form" class="task-add-form" autocomplete="off">
-            <input id="task-add-input" type="text" placeholder="Add a task for today…" aria-label="Add a task" />
+            <input id="task-add-input" type="text" dir="auto" placeholder="Add a task for today…" aria-label="Add a task" />
             <button type="submit" class="mini-btn">+</button>
           </form>
           <div id="tasks-list" class="tasks-list"></div>
@@ -299,6 +303,7 @@
         <input
           id="command-input"
           type="text"
+          dir="auto"
           placeholder="Ask about revenue, visitors, servers…"
           aria-label="Ask Jarvis"
         />
@@ -317,96 +322,216 @@
         </div>
 
         <form id="settings-form">
-          <div class="form-field">
-            <label for="settings-provider">Assistant Engine</label>
-            <select id="settings-provider">
-              <option value="builtin">Instant (Offline)</option>
-              <option value="gemini">Cloud Engine (Primary)</option>
-              <option value="groq">Cloud Engine (Fast)</option>
-              <option value="ollama">Local Engine</option>
-            </select>
-          </div>
+          <nav class="settings-tabs" role="tablist" aria-label="Settings sections">
+            <button type="button" class="settings-tab-btn is-active" data-settings-tab="ai" role="tab" aria-selected="true">AI &amp; Keys</button>
+            <button type="button" class="settings-tab-btn desktop-only" data-settings-tab="voice" role="tab" aria-selected="false">Voice &amp; Audio</button>
+            <button type="button" class="settings-tab-btn desktop-only" data-settings-tab="computer" role="tab" aria-selected="false">Computer &amp; Mac</button>
+            <button type="button" class="settings-tab-btn desktop-only" data-settings-tab="display" role="tab" aria-selected="false">Display &amp; Keys</button>
+          </nav>
 
-          <div id="field-gemini" class="form-field">
-            <label for="settings-gemini-key">Primary API Key</label>
-            <input id="settings-gemini-key" type="password" placeholder="Enter API key…" />
-          </div>
+          <div class="modal-body">
+            <!-- Tab 1: AI & Keys -->
+            <section class="settings-tab-panel is-active" data-settings-panel="ai">
+              <div class="settings-card-group">
+                <div class="agent-settings-divider">Engine &amp; Credentials</div>
+                <div class="form-field">
+                  <label for="settings-provider">Assistant Engine</label>
+                  <select id="settings-provider">
+                    <option value="builtin">Instant (Offline)</option>
+                    <option value="gemini">Cloud Engine (Primary)</option>
+                    <option value="groq">Cloud Engine (Fast)</option>
+                    <option value="ollama">Local Engine</option>
+                  </select>
+                </div>
 
-          <div id="field-groq" class="form-field">
-            <label for="settings-groq-key">Secondary / Voice API Key</label>
-            <input id="settings-groq-key" type="password" placeholder="Enter API key…" />
-          </div>
+                <div id="field-gemini" class="form-field">
+                  <label for="settings-gemini-key">Primary API Key</label>
+                  <input id="settings-gemini-key" type="password" placeholder="Enter API key…" />
+                </div>
 
-          <div id="field-ollama-url" class="form-field">
-            <label for="settings-ollama-url">Local Engine URL</label>
-            <input id="settings-ollama-url" type="text" placeholder="http://localhost:11434" />
-          </div>
+                <div id="field-groq" class="form-field">
+                  <label for="settings-groq-key">Secondary / Voice API Key</label>
+                  <input id="settings-groq-key" type="password" placeholder="Enter API key…" />
+                </div>
 
-          <div id="field-ollama-model" class="form-field">
-            <label for="settings-ollama-model">Local Model Name</label>
-            <input id="settings-ollama-model" type="text" placeholder="Enter model name…" />
-          </div>
+                <div id="field-ollama-url" class="form-field">
+                  <label for="settings-ollama-url">Local Engine URL</label>
+                  <input id="settings-ollama-url" type="text" placeholder="http://localhost:11434" />
+                </div>
 
-          <div id="agent-settings-section" class="agent-settings-section desktop-only">
-            <div class="agent-settings-divider">Assistant Preferences</div>
-            <div class="form-field">
-              <label for="settings-agent-model">Response Mode</label>
-              <select id="settings-agent-model">
-                <option value="gemini-3.5-flash-lite">Fast Mode (Default)</option>
-                <option value="gemini-3-flash-preview">Deep Mode (Multi-step)</option>
-              </select>
-            </div>
-            <div class="form-field">
-              <label for="settings-mic-device">Microphone</label>
-              <select id="settings-mic-device">
-                <option value="">Auto (Default + Fallback)</option>
-              </select>
-            </div>
-            <div class="form-field">
-              <label for="settings-agent-roots">Allowed Project Folders (one per line)</label>
-              <textarea id="settings-agent-roots" rows="3" placeholder="~/Projects"></textarea>
-            </div>
-            <div class="agent-settings-row">
-              <div class="form-field">
-                <label for="settings-agent-timeout">Command Timeout (sec)</label>
-                <input id="settings-agent-timeout" type="number" min="5" max="600" value="60" />
+                <div id="field-ollama-model" class="form-field">
+                  <label for="settings-ollama-model">Local Model Name</label>
+                  <input id="settings-ollama-model" type="text" placeholder="Enter model name…" />
+                </div>
               </div>
-              <label class="checkbox-field" for="settings-agent-speak">
-                <input id="settings-agent-speak" type="checkbox" checked />
-                <span>Speak short replies</span>
-              </label>
-            </div>
-            <div class="agent-settings-toggles">
-              <label class="checkbox-field" for="settings-clap-wake">
-                <input id="settings-clap-wake" type="checkbox" checked />
-                <span>Double-Clap to Wake (works in tray)</span>
-              </label>
-              <label class="checkbox-field" for="settings-clap-autocall">
-                <input id="settings-clap-autocall" type="checkbox" checked />
-                <span>Auto-start Voice Call on Double-Clap</span>
-              </label>
-              <div class="form-field">
-                <label for="settings-clap-sensitivity">Clap Sensitivity</label>
-                <select id="settings-clap-sensitivity">
-                  <option value="low">Low (loud claps only)</option>
-                  <option value="medium">Medium (Default)</option>
-                  <option value="high">High (sensitive)</option>
-                </select>
+
+              <div class="settings-card-group desktop-only">
+                <div class="agent-settings-divider">Developer Agent Model</div>
+                <div class="form-field" style="margin-bottom:0;">
+                  <label for="settings-agent-model">Response Mode</label>
+                  <select id="settings-agent-model">
+                    <option value="gemini-3.5-flash-lite">Fast Mode · Gemini 3.5 Flash Lite (Default)</option>
+                    <option value="gemini-3.1-flash-lite">Lite Mode · Gemini 3.1 Flash Lite</option>
+                    <option value="gemini-3-flash-preview">Deep Mode · Gemini 3 Flash Preview</option>
+                  </select>
+                </div>
               </div>
-              <label class="checkbox-field" for="settings-open-login">
-                <input id="settings-open-login" type="checkbox" />
-                <span id="settings-open-login-label">Start Jarvis at login (minimized to tray)</span>
-              </label>
-            </div>
+            </section>
+
+            <!-- Tab 2: Voice & Audio -->
+            <section class="settings-tab-panel desktop-only" data-settings-panel="voice">
+              <div class="settings-card-group">
+                <div class="agent-settings-divider">Human Neural Voice</div>
+                <div class="agent-settings-row">
+                  <div class="form-field">
+                    <label for="settings-voice-lang">Voice &amp; Speech Language</label>
+                    <select id="settings-voice-lang">
+                      <option value="auto">Auto (Arabic &amp; English)</option>
+                      <option value="ar">Arabic (العربية)</option>
+                      <option value="en">English</option>
+                    </select>
+                  </div>
+                  <div class="form-field">
+                    <label for="settings-voice-preset">Voice Style (Neural)</label>
+                    <select id="settings-voice-preset">
+                      <option value="auto">Auto · Neural (Shakir EG + Ryan UK)</option>
+                      <option value="shakir">Shakir · Egyptian Male (مصري رجالي)</option>
+                      <option value="salma">Salma · Egyptian Female (مصري نسائي)</option>
+                      <option value="andrew">Andrew · Multilingual AR/EN (ثنائي اللغة)</option>
+                      <option value="hamed">Hamed · Arabic Male (عربي فصحى)</option>
+                      <option value="ryan">Ryan · British Jarvis (إنجليزي بريطاني)</option>
+                      <option value="system">System Voice (Offline)</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="agent-settings-row">
+                  <label class="checkbox-field" for="settings-agent-speak" style="min-height:36px;">
+                    <input id="settings-agent-speak" type="checkbox" checked />
+                    <span>Speak short replies</span>
+                  </label>
+                  <button id="settings-test-voice-btn" class="dock-btn" type="button" style="width:100%;">Test Voice 🔊</button>
+                </div>
+              </div>
+
+              <div class="settings-card-group">
+                <div class="agent-settings-divider">Microphone &amp; Clap Wake</div>
+                <div class="form-field">
+                  <label for="settings-mic-device">Microphone</label>
+                  <select id="settings-mic-device">
+                    <option value="">Auto (Default + Fallback)</option>
+                  </select>
+                </div>
+                <div class="agent-settings-row">
+                  <div class="form-field" style="margin-bottom:0;">
+                    <label for="settings-clap-sensitivity">Clap Sensitivity</label>
+                    <select id="settings-clap-sensitivity">
+                      <option value="low">Low (loud claps only)</option>
+                      <option value="medium">Medium (Default)</option>
+                      <option value="high">High (sensitive)</option>
+                    </select>
+                  </div>
+                  <div class="settings-check-stack">
+                    <label class="checkbox-field" for="settings-clap-wake">
+                      <input id="settings-clap-wake" type="checkbox" checked />
+                      <span>Double-Clap to Wake</span>
+                    </label>
+                    <label class="checkbox-field" for="settings-clap-autocall">
+                      <input id="settings-clap-autocall" type="checkbox" checked />
+                      <span>Auto-start Voice Call</span>
+                    </label>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <!-- Tab 3: Computer & Mac -->
+            <section class="settings-tab-panel desktop-only" data-settings-panel="computer">
+              <div class="settings-card-group">
+                <div class="settings-group-head">
+                  <span class="agent-settings-divider" style="margin-bottom:0;">Computer Use &amp; Permissions</span>
+                  <button id="btn-perm-refresh" class="mini-btn" type="button">Refresh Status ↻</button>
+                </div>
+                <div class="form-field">
+                  <label for="settings-computer-use">Control Mode</label>
+                  <select id="settings-computer-use">
+                    <option value="drive">Drive Mode · Fast Auto-Control (Default)</option>
+                    <option value="confirm">Safe Mode · Ask Before Every Click</option>
+                    <option value="off">Off · Code &amp; Terminal Only</option>
+                  </select>
+                </div>
+                <div id="mac-perm-row" class="agent-settings-row">
+                  <button id="btn-perm-screen" class="dock-btn" type="button" style="width:100%;">Screen Recording: Checking…</button>
+                  <button id="btn-perm-access" class="dock-btn" type="button" style="width:100%;">Accessibility: Checking…</button>
+                </div>
+                <label class="checkbox-field" for="settings-human-mouse" style="margin-top:10px;">
+                  <input id="settings-human-mouse" type="checkbox" checked />
+                  <span>Jarvis Animated Virtual Mouse (separate glowing cursor, keeps your mouse in place)</span>
+                </label>
+              </div>
+
+              <div class="settings-card-group">
+                <div class="agent-settings-divider">Workspace &amp; Safety</div>
+                <div class="form-field">
+                  <label for="settings-agent-roots">Allowed Project Folders (one per line)</label>
+                  <textarea id="settings-agent-roots" rows="3" placeholder="~/Projects"></textarea>
+                </div>
+                <div class="agent-settings-row">
+                  <div class="form-field" style="margin-bottom:0;">
+                    <label for="settings-agent-timeout">Command Timeout (sec)</label>
+                    <input id="settings-agent-timeout" type="number" min="5" max="600" value="60" />
+                  </div>
+                  <label class="checkbox-field" for="settings-open-login" style="min-height:36px;">
+                    <input id="settings-open-login" type="checkbox" />
+                    <span id="settings-open-login-label">Start Jarvis at login</span>
+                  </label>
+                </div>
+              </div>
+            </section>
+
+            <!-- Tab 4: Display & Shortcuts -->
+            <section class="settings-tab-panel desktop-only" data-settings-panel="display">
+              <div class="settings-card-group">
+                <div class="agent-settings-divider">Graphics &amp; Battery</div>
+                <div class="form-field" style="margin-bottom:0;">
+                  <label for="settings-perf-mode">Graphics Performance</label>
+                  <select id="settings-perf-mode">
+                    <option value="balanced">Balanced (Recommended)</option>
+                    <option value="eco">Eco (Low CPU / Battery)</option>
+                    <option value="high">High (Full Glow 60 FPS)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="settings-card-group">
+                <div class="agent-settings-divider">Global Shortcuts</div>
+                <div class="settings-shortcuts-grid">
+                  <div class="shortcut-row">
+                    <span>Show / Hide Jarvis</span>
+                    <kbd id="shortcuts-toggle-key">Cmd+Opt+J</kbd>
+                  </div>
+                  <div class="shortcut-row">
+                    <span>Push-to-Talk Voice</span>
+                    <kbd id="shortcuts-ptt-key">Cmd+Opt+Space</kbd>
+                  </div>
+                  <div class="shortcut-row">
+                    <span>Emergency Kill Switch</span>
+                    <kbd id="shortcuts-kill-key">Cmd+Opt+K</kbd>
+                  </div>
+                  <div class="shortcut-row">
+                    <span>Quick Stop (In App)</span>
+                    <kbd>Esc × 2</kbd>
+                  </div>
+                </div>
+              </div>
+            </section>
           </div>
 
-          <p class="modal-note">
-            Settings and API keys are securely encrypted on your device.
-          </p>
-
-          <div class="modal-actions">
-            <button id="settings-cancel-btn" class="icon-btn" type="button">Cancel</button>
-            <button class="btn-briefing" type="submit">Save Settings</button>
+          <div class="modal-footer">
+            <p class="modal-note">Settings and API keys are securely encrypted on your device.</p>
+            <div class="modal-actions">
+              <button id="settings-cancel-btn" class="icon-btn" type="button">Cancel</button>
+              <button class="btn-briefing" type="submit">Save Settings</button>
+            </div>
           </div>
         </form>
       </div>

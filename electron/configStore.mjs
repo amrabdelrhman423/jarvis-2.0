@@ -11,6 +11,11 @@ export const DEFAULT_AGENT_SETTINGS = {
   model: 'gemini-3.5-flash-lite',
   commandTimeoutSec: 60,
   speakReplies: true,
+  voiceLanguage: 'auto',
+  voicePreset: 'auto',
+  perfMode: 'balanced',
+  computerUseMode: 'drive',
+  humanMouse: true,
   clapWake: true,
   clapSensitivity: 'medium',
   clapAutoCall: true,
@@ -25,14 +30,28 @@ function normalizeAgentSettings(raw) {
     ? raw.roots.map((r) => String(r || '').trim()).filter(Boolean)
     : [];
   const activeCwd = typeof raw.activeCwd === 'string' ? raw.activeCwd.trim() : '';
-  const model = typeof raw.model === 'string' && raw.model.trim()
+  const rawModel = typeof raw.model === 'string' && raw.model.trim()
     ? raw.model.trim().replace(/^models\//, '')
     : DEFAULT_AGENT_SETTINGS.model;
+  const model = /^gemini-2\.5-flash(-lite)?$/i.test(rawModel) ? DEFAULT_AGENT_SETTINGS.model : rawModel;
   const timeoutNum = Number(raw.commandTimeoutSec);
   const commandTimeoutSec = Number.isFinite(timeoutNum)
     ? Math.max(5, Math.min(600, Math.round(timeoutNum)))
     : DEFAULT_AGENT_SETTINGS.commandTimeoutSec;
   const speakReplies = typeof raw.speakReplies === 'boolean' ? raw.speakReplies : DEFAULT_AGENT_SETTINGS.speakReplies;
+  const voiceLanguage = ['auto', 'ar', 'en'].includes(String(raw.voiceLanguage || '').toLowerCase())
+    ? String(raw.voiceLanguage).toLowerCase()
+    : DEFAULT_AGENT_SETTINGS.voiceLanguage;
+  const voicePreset = ['auto', 'shakir', 'salma', 'andrew', 'hamed', 'ryan', 'system'].includes(String(raw.voicePreset || '').toLowerCase())
+    ? String(raw.voicePreset).toLowerCase()
+    : DEFAULT_AGENT_SETTINGS.voicePreset;
+  const perfMode = ['eco', 'balanced', 'high'].includes(String(raw.perfMode || '').toLowerCase())
+    ? String(raw.perfMode).toLowerCase()
+    : DEFAULT_AGENT_SETTINGS.perfMode;
+  const computerUseMode = ['off', 'confirm', 'drive'].includes(String(raw.computerUseMode || '').toLowerCase())
+    ? String(raw.computerUseMode).toLowerCase()
+    : DEFAULT_AGENT_SETTINGS.computerUseMode;
+  const humanMouse = typeof raw.humanMouse === 'boolean' ? raw.humanMouse : DEFAULT_AGENT_SETTINGS.humanMouse;
   const clapWake = typeof raw.clapWake === 'boolean' ? raw.clapWake : DEFAULT_AGENT_SETTINGS.clapWake;
   const clapSensitivity = ['low', 'medium', 'high'].includes(String(raw.clapSensitivity || '').toLowerCase())
     ? String(raw.clapSensitivity).toLowerCase()
@@ -46,6 +65,11 @@ function normalizeAgentSettings(raw) {
     model,
     commandTimeoutSec,
     speakReplies,
+    voiceLanguage,
+    voicePreset,
+    perfMode,
+    computerUseMode,
+    humanMouse,
     clapWake,
     clapSensitivity,
     clapAutoCall,

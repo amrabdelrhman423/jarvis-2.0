@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DEFAULT_GEMINI_MODELS, parseJarvisResponse } from '../src/services/aiBrain.js';
 import { getFastMetrics, getWorkspaceTelemetry } from './telemetry.mjs';
 import { createTaskStore } from './taskStore.mjs';
+import { synthesizeNeuralSpeech } from './tts.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -253,6 +254,8 @@ async function handleTranscribe(req, res) {
   const mimeType = typeof body.mimeType === 'string' && body.mimeType.trim() ? body.mimeType.trim() : 'audio/webm';
   const cleanMime = mimeType.split(';')[0].trim() || 'audio/webm';
   const ext = cleanMime.includes('ogg') ? 'ogg' : cleanMime.includes('mp4') ? 'mp4' : cleanMime.includes('wav') ? 'wav' : 'webm';
+  const rawLang = typeof body.language === 'string' ? body.language.trim().toLowerCase() : 'auto';
+  const reqLang = rawLang === 'ar' || rawLang === 'en' ? rawLang : 'auto';
 
   try {
     const buffer = Buffer.from(audioBase64, 'base64');
@@ -261,31 +264,48 @@ async function handleTranscribe(req, res) {
       return;
     }
 
+    let groqError = null;
     if (groqKey) {
-      const formData = new FormData();
-      formData.append('file', new Blob([buffer], { type: mimeType }), `speech.${ext}`);
-      formData.append('model', 'whisper-large-v3-turbo');
+      try {
+        const formData = new FormData();
+        formData.append('file', new Blob([buffer], { type: mimeType }), `speech.${ext}`);
+        formData.append('model', 'whisper-large-v3-turbo');
+        if (reqLang === 'ar' || reqLang === 'en') {
+          formData.append('language', reqLang);
+        }
 
-      const upstream = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${groqKey}`,
-        },
-        body: formData,
-      });
+        const upstream = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${groqKey}`,
+          },
+          body: formData,
+        });
 
-      if (!upstream.ok) {
-        throw new Error(`Groq Whisper HTTP ${upstream.status}`);
+        if (!upstream.ok) {
+          throw new Error(`Groq Whisper HTTP ${upstream.status}`);
+        }
+
+        const data = await upstream.json();
+        sendJson(res, 200, { ok: true, provider: 'groq', text: data?.text || '' });
+        return;
+      } catch (err) {
+        groqError = err instanceof Error ? err : new Error(String(err));
+        if (!geminiKey) {
+          throw groqError;
+        }
       }
-
-      const data = await upstream.json();
-      sendJson(res, 200, { ok: true, provider: 'groq', text: data?.text || '' });
-      return;
     }
 
     // Fallback: transcribe via Gemini inline audio
     const preferred = process.env.GEMINI_MODEL || '';
     const candidates = [...new Set([preferred, ...DEFAULT_GEMINI_MODELS].map((m) => String(m || '').trim().replace(/^models\//, '')).filter(Boolean))];
+    const promptText =
+      reqLang === 'ar'
+        ? 'Transcribe this Arabic audio verbatim in Arabic. Return only the spoken words with no commentary.'
+        : reqLang === 'en'
+          ? 'Transcribe this English audio verbatim in English. Return only the spoken words with no commentary.'
+          : 'Transcribe this audio verbatim in the original spoken language (Arabic or English). Return only the spoken words with no commentary.';
     let lastErr = null;
     for (let i = 0; i < candidates.length; i++) {
       const model = candidates[i];
@@ -298,7 +318,7 @@ async function handleTranscribe(req, res) {
             {
               role: 'user',
               parts: [
-                { text: 'Transcribe this audio verbatim. Return only the spoken words with no commentary.' },
+                { text: promptText },
                 { inlineData: { mimeType: cleanMime, data: audioBase64 } },
               ],
             },
@@ -309,14 +329,16 @@ async function handleTranscribe(req, res) {
       if (upstream.ok) {
         const data = await upstream.json();
         const text = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-        sendJson(res, 200, { ok: true, provider: 'gemini', model, text: text.trim() });
+        const payload = { ok: true, provider: 'gemini', model, text: text.trim() };
+        if (groqError) payload.fallbackFrom = 'groq';
+        sendJson(res, 200, payload);
         return;
       }
       lastErr = new Error(`Gemini Transcribe HTTP ${upstream.status}`);
       const retryable = (upstream.status === 404 || upstream.status === 503) && i < candidates.length - 1;
       if (!retryable) throw lastErr;
     }
-    throw lastErr || new Error('Gemini transcription failed');
+    throw lastErr || groqError || new Error('Gemini transcription failed');
   } catch (err) {
     sendJson(res, 502, { ok: false, error: err instanceof Error ? err.message : String(err) });
   }
@@ -421,6 +443,38 @@ async function handleTasksRoute(req, res, method, pathname) {
   sendJson(res, 405, { ok: false, error: 'Method Not Allowed' });
 }
 
+async function handleTts(req, res) {
+  let body;
+  try {
+    body = await readBodyJson(req);
+  } catch (err) {
+    sendJson(res, 400, { ok: false, error: `Invalid JSON body: ${err.message}` });
+    return;
+  }
+
+  const text = typeof body.text === 'string' ? body.text.trim() : '';
+  if (!text) {
+    sendJson(res, 400, { ok: false, error: 'Missing text' });
+    return;
+  }
+
+  const voicePreset = typeof body.voicePreset === 'string' ? body.voicePreset.trim() : 'auto';
+  const language = typeof body.language === 'string' ? body.language.trim() : 'auto';
+
+  try {
+    const result = await synthesizeNeuralSpeech({ text, voicePreset, language });
+    res.writeHead(200, {
+      'Content-Type': result.contentType,
+      'Content-Length': result.audio.length,
+      'Cache-Control': 'no-store',
+      'X-Jarvis-Voice': result.voice,
+    });
+    res.end(result.audio);
+  } catch (err) {
+    sendJson(res, 502, { ok: false, error: err instanceof Error ? err.message : String(err) });
+  }
+}
+
 export function createAppServer() {
   return http.createServer((req, res) => {
     const method = req.method || 'GET';
@@ -463,6 +517,11 @@ export function createAppServer() {
 
     if (method === 'POST' && pathname === '/api/transcribe') {
       handleTranscribe(req, res);
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/tts') {
+      handleTts(req, res);
       return;
     }
 

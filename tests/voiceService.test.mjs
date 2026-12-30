@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { orderAudioInputs } from '../src/services/voiceService.js';
+import { detectTextLanguage, orderAudioInputs, selectBestVoice } from '../src/services/voiceService.js';
 
 test('orderAudioInputs prioritizes preferred device, default, built-in mic array, then Bluetooth headsets', () => {
   const devices = [
@@ -23,4 +23,22 @@ test('orderAudioInputs prioritizes preferred device, default, built-in mic array
     preferredOrder.map((d) => d.deviceId),
     ['bt-1', 'default', 'arr-1', 'comm'],
   );
+});
+
+test('detectTextLanguage and selectBestVoice handle Arabic, English, and overrides', () => {
+  assert.equal(detectTextLanguage('أهلا يا جارفيس'), 'ar');
+  assert.equal(detectTextLanguage('Hello Jarvis'), 'en');
+  assert.equal(detectTextLanguage('CPU is 20%'), 'en');
+
+  const voices = [
+    { name: 'Samantha', lang: 'en-US' },
+    { name: 'Daniel', lang: 'en-GB' },
+    { name: 'Maged', lang: 'ar-SA' },
+    { name: 'Zayd', lang: 'ar-EG' },
+  ];
+
+  assert.equal(selectBestVoice(voices, 'تمام يا فندم، كله شغال.', 'auto')?.name, 'Maged');
+  assert.equal(selectBestVoice(voices, 'All systems are nominal.', 'auto')?.name, 'Daniel');
+  assert.equal(selectBestVoice(voices, 'All systems are nominal.', 'ar')?.name, 'Maged');
+  assert.equal(selectBestVoice(voices, 'أهلا يا جارفيس', 'en')?.name, 'Daniel');
 });

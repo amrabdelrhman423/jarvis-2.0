@@ -50,6 +50,11 @@ let agentSettingsCache = {
   model: 'gemini-3.5-flash-lite',
   commandTimeoutSec: 60,
   speakReplies: true,
+  voiceLanguage: 'auto',
+  voicePreset: 'auto',
+  perfMode: 'balanced',
+  computerUseMode: 'drive',
+  humanMouse: true,
   clapWake: true,
   clapSensitivity: 'medium',
   clapAutoCall: true,
@@ -67,6 +72,8 @@ function setHudView(nextView) {
   if (hudView === 'agent') {
     store.wake();
     setTimeout(() => document.getElementById('agent-input')?.focus(), 50);
+  } else {
+    pollWorkspaceTelemetry(false);
   }
 }
 
@@ -76,6 +83,11 @@ function hydrateAgentSettingsModal(cfg) {
   const rootsEl = document.getElementById('settings-agent-roots');
   const timeoutEl = document.getElementById('settings-agent-timeout');
   const speakEl = document.getElementById('settings-agent-speak');
+  const voiceLangEl = document.getElementById('settings-voice-lang');
+  const voicePresetEl = document.getElementById('settings-voice-preset');
+  const perfModeEl = document.getElementById('settings-perf-mode');
+  const compUseEl = document.getElementById('settings-computer-use');
+  const humanMouseEl = document.getElementById('settings-human-mouse');
   const clapWakeEl = document.getElementById('settings-clap-wake');
   const clapAutoEl = document.getElementById('settings-clap-autocall');
   const clapSensEl = document.getElementById('settings-clap-sensitivity');
@@ -88,6 +100,12 @@ function hydrateAgentSettingsModal(cfg) {
   if (rootsEl && Array.isArray(cfg.roots)) rootsEl.value = cfg.roots.join('\n');
   if (timeoutEl && cfg.commandTimeoutSec) timeoutEl.value = String(cfg.commandTimeoutSec);
   if (speakEl && typeof cfg.speakReplies === 'boolean') speakEl.checked = cfg.speakReplies;
+  if (voiceLangEl && cfg.voiceLanguage) voiceLangEl.value = cfg.voiceLanguage;
+  if (voicePresetEl && cfg.voicePreset) voicePresetEl.value = cfg.voicePreset;
+  if (perfModeEl && cfg.perfMode) perfModeEl.value = cfg.perfMode;
+  if (compUseEl && cfg.computerUseMode) compUseEl.value = cfg.computerUseMode;
+  if (humanMouseEl && typeof cfg.humanMouse === 'boolean') humanMouseEl.checked = cfg.humanMouse;
+  updateComputerUsePill(cfg.computerUseMode || 'drive');
   if (clapWakeEl && typeof cfg.clapWake === 'boolean') clapWakeEl.checked = cfg.clapWake;
   if (clapAutoEl && typeof cfg.clapAutoCall === 'boolean') clapAutoEl.checked = cfg.clapAutoCall;
   if (clapSensEl && cfg.clapSensitivity) clapSensEl.value = cfg.clapSensitivity;
@@ -274,6 +292,49 @@ function triggerVoiceToggle({ autoStopOnSilence = false } = {}) {
   });
 }
 
+function updateComputerUsePill(mode) {
+  const pill = document.getElementById('pill-computer-use');
+  if (!pill) return;
+  const m = String(mode || 'confirm').toLowerCase();
+  if (m === 'drive') {
+    pill.textContent = 'Computer: Drive ⚡';
+    pill.className = 'key-pill is-ok';
+    pill.title = 'Drive Mode active — GUI & instant commands run automatically (click to switch)';
+  } else if (m === 'off') {
+    pill.textContent = 'Computer: Off';
+    pill.className = 'key-pill';
+    pill.title = 'Computer Use disabled — code & terminal only (click to switch)';
+  } else {
+    pill.textContent = 'Computer: Safe';
+    pill.className = 'key-pill is-warn';
+    pill.title = 'Safe Mode — asks confirmation before GUI clicks/typing (click to switch)';
+  }
+}
+
+async function refreshMacPermissionsUi() {
+  const row = document.getElementById('mac-perm-row');
+  const screenBtn = document.getElementById('btn-perm-screen');
+  const accessBtn = document.getElementById('btn-perm-access');
+  if (!desktop?.computer?.getPermissions || !row) return;
+  const perms = await desktop.computer.getPermissions().catch(() => null);
+  if (!perms) return;
+  if (perms.platform !== 'darwin') {
+    row.style.display = 'none';
+    return;
+  }
+  row.style.display = '';
+  if (screenBtn) {
+    const ok = perms.screen === 'granted';
+    screenBtn.textContent = ok ? 'Screen Recording: OK ✓' : 'Grant Screen Recording';
+    screenBtn.style.borderColor = ok ? 'var(--accent)' : '';
+  }
+  if (accessBtn) {
+    const ok = Boolean(perms.accessibility);
+    accessBtn.textContent = ok ? 'Accessibility: OK ✓' : 'Grant Accessibility';
+    accessBtn.style.borderColor = ok ? 'var(--accent)' : '';
+  }
+}
+
 function updateClapPill(status) {
   const pill = document.getElementById('pill-clap-wake');
   if (!pill) return;
@@ -327,6 +388,12 @@ if (desktop) {
       ? 'Start Jarvis with macOS (minimized to menu bar)'
       : 'Start Jarvis with Windows (minimized to tray)';
   }
+  const toggleKeyEl = document.getElementById('shortcuts-toggle-key');
+  const pttKeyEl = document.getElementById('shortcuts-ptt-key');
+  const killKeyEl = document.getElementById('shortcuts-kill-key');
+  if (toggleKeyEl) toggleKeyEl.textContent = HOTKEY;
+  if (pttKeyEl) pttKeyEl.textContent = PTT_HOTKEY;
+  if (killKeyEl) killKeyEl.textContent = desktop.killHotkey || (desktop.isMac ? 'Cmd+Opt+K' : 'Ctrl+Alt+K');
   const rootsPlaceholderEl = document.getElementById('settings-agent-roots');
   if (rootsPlaceholderEl) {
     rootsPlaceholderEl.placeholder = desktop.isMac ? '/Users/you/Projects' : 'D:\\';
@@ -339,6 +406,9 @@ if (desktop) {
         if (cfg.agent) {
           agentSettingsCache = { ...agentSettingsCache, ...cfg.agent };
           hydrateAgentSettingsModal(agentSettingsCache);
+          voice?.setLanguage?.(agentSettingsCache.voiceLanguage || 'auto');
+          voice?.setVoicePreset?.(agentSettingsCache.voicePreset || 'auto');
+          hologram?.setPerformanceMode?.(agentSettingsCache.perfMode || 'balanced');
         }
       }
     })
@@ -428,6 +498,44 @@ if (desktop?.agent) {
   refreshStatus();
   refreshEnv(false);
 
+  const refreshSessionsUi = async (hydrateActive = false) => {
+    const sel = document.getElementById('agent-session-select');
+    if (!desktop.agent.listSessions) return;
+    try {
+      const sessions = await desktop.agent.listSessions();
+      if (sel && Array.isArray(sessions)) {
+        sel.innerHTML = sessions
+          .map((s) => {
+            const label = String(s.title || 'New Chat')
+              .replace(/&/g, '&amp;')
+              .replace(/</g, '&lt;')
+              .replace(/>/g, '&gt;');
+            const id = String(s.id || '').replace(/"/g, '&quot;');
+            return `<option value="${id}"${s.active ? ' selected' : ''}>${label}</option>`;
+          })
+          .join('');
+      }
+      if (hydrateActive && desktop.agent.getActiveMessages) {
+        const msgs = await desktop.agent.getActiveMessages();
+        agentConsole?.hydrateHistory(msgs);
+      }
+    } catch {
+      // ignore session UI errors
+    }
+  };
+
+  refreshSessionsUi(true);
+
+  document.getElementById('agent-session-select')?.addEventListener('change', async (e) => {
+    const targetId = e.target.value;
+    if (!targetId || !desktop.agent.selectSession) return;
+    const res = await desktop.agent.selectSession(targetId).catch(() => null);
+    if (res?.ok && res.session) {
+      agentConsole?.hydrateHistory(res.session.messages || []);
+      await refreshSessionsUi(false);
+    }
+  });
+
   let clapFlashTimer = null;
   clapDetector = createClapDetector({
     store,
@@ -479,6 +587,9 @@ if (desktop?.agent) {
       if (cfg) {
         agentSettingsCache = { ...agentSettingsCache, ...cfg };
         hydrateAgentSettingsModal(agentSettingsCache);
+        voice.setLanguage(agentSettingsCache.voiceLanguage || 'auto');
+        voice.setVoicePreset(agentSettingsCache.voicePreset || 'auto');
+        hologram.setPerformanceMode(agentSettingsCache.perfMode || 'balanced');
       }
       syncClapDetector();
     })
@@ -501,6 +612,34 @@ if (desktop?.agent) {
     syncClapDetector();
     hydrateAgentSettingsModal(agentSettingsCache);
     store.addLog('CLAP_WAKE', nextEnabled ? 'Double-clap wake enabled' : 'Double-clap wake disabled', 'info');
+  });
+
+  document.getElementById('pill-computer-use')?.addEventListener('click', async () => {
+    const order = ['confirm', 'drive', 'off'];
+    const curIdx = order.indexOf(agentSettingsCache.computerUseMode || 'confirm');
+    const nextMode = order[(curIdx + 1) % order.length];
+    agentSettingsCache.computerUseMode = nextMode;
+    updateComputerUsePill(nextMode);
+    const saved = await desktop.agent.setSettings({ computerUseMode: nextMode }).catch(() => null);
+    if (saved) agentSettingsCache = { ...agentSettingsCache, ...saved };
+    hydrateAgentSettingsModal(agentSettingsCache);
+    store.addLog('COMPUTER_USE', `Switched mode to ${nextMode.toUpperCase()}`, 'ok');
+  });
+
+  document.getElementById('btn-perm-screen')?.addEventListener('click', () => {
+    desktop.computer?.openPermission?.('screen').catch(() => {});
+  });
+  document.getElementById('btn-perm-access')?.addEventListener('click', () => {
+    desktop.computer?.openPermission?.('accessibility').catch(() => {});
+  });
+  document.getElementById('btn-perm-refresh')?.addEventListener('click', () => {
+    refreshMacPermissionsUi().catch(() => {});
+  });
+
+  desktop.onKillSwitch?.(() => {
+    voice.cancelSpeech();
+    store.addLog('KILL_SWITCH', `Emergency stop triggered (${desktop.killHotkey || 'Cmd+Opt+K'})`, 'warn');
+    agentConsole?.handleEvent({ type: 'cancelled', message: 'Emergency Kill Switch triggered — all actions stopped.' });
   });
 
   document.getElementById('agent-ptt-btn')?.addEventListener('click', () => triggerVoiceToggle());
@@ -678,6 +817,8 @@ if (desktop?.agent) {
       store.addLog('ASSISTANT', ev.message || 'Assistant error', 'alert');
     } else if (ev.type === 'tasks_changed') {
       loadTasks();
+    } else if (ev.type === 'sessions_changed') {
+      refreshSessionsUi(false);
     } else if (ev.type === 'reset') {
       store.setScene('orb', { theme: 'normal' });
       syncAgentScenePills('orb');
@@ -786,7 +927,7 @@ async function handleQuery(rawText) {
 // Live clock
 const clockEl = document.getElementById('live-clock');
 function updateClock() {
-  if (!clockEl) return;
+  if (!clockEl || (typeof document !== 'undefined' && document.hidden)) return;
   const now = new Date();
   clockEl.textContent = now.toTimeString().slice(0, 8);
 }
@@ -795,6 +936,7 @@ setInterval(updateClock, 1000);
 
 // Poll real local Node server OS telemetry; gracefully mark offline when hosted statically
 async function pollMetrics() {
+  if (typeof document !== 'undefined' && document.hidden) return;
   const isHttp = /^https?:$/.test(window.location.protocol);
   if (isHttp) {
     try {
@@ -827,6 +969,7 @@ async function pollMetrics() {
 
 async function pollWorkspaceTelemetry(force = false) {
   if (!/^https?:$/.test(window.location.protocol)) return;
+  if (!force && ((typeof document !== 'undefined' && document.hidden) || hudView === 'agent')) return;
   try {
     const res = await fetch(`/api/workspace-telemetry${force ? '?force=1' : ''}`, { cache: 'no-store' });
     if (res.ok) {
@@ -865,10 +1008,20 @@ function sendToDevAgent(promptText) {
 }
 
 pollMetrics();
-setInterval(pollMetrics, 2500);
-pollWorkspaceTelemetry(false);
-setInterval(() => pollWorkspaceTelemetry(false), 15000);
+setInterval(pollMetrics, 4000);
+if (hudView !== 'agent') pollWorkspaceTelemetry(false);
+setInterval(() => pollWorkspaceTelemetry(false), 20000);
 loadTasks();
+
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) {
+      updateClock();
+      pollMetrics();
+      if (hudView !== 'agent') pollWorkspaceTelemetry(false);
+    }
+  });
+}
 
 // Event Bindings
 document.getElementById('standby-orb-trigger')?.addEventListener('click', () => {
@@ -1072,11 +1225,39 @@ document.getElementById('mic-btn')?.addEventListener('click', () => {
   });
 });
 
-// Settings modal bindings
+// Settings modal tabs & bindings
+function setSettingsTab(tabName) {
+  const target = String(tabName || 'ai');
+  document.querySelectorAll('.settings-tab-btn').forEach((btn) => {
+    const active = btn.dataset.settingsTab === target;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
+  document.querySelectorAll('.settings-tab-panel').forEach((panel) => {
+    panel.classList.toggle('is-active', panel.dataset.settingsPanel === target);
+  });
+  if (target === 'computer' && desktop?.agent) {
+    refreshMacPermissionsUi().catch(() => {});
+  }
+}
+
+document.querySelector('.settings-tabs')?.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-settings-tab]');
+  if (!btn) return;
+  setSettingsTab(btn.dataset.settingsTab);
+});
+
+window.addEventListener('focus', () => {
+  if (store.getState().settingsOpen && desktop?.agent) {
+    refreshMacPermissionsUi().catch(() => {});
+  }
+});
+
 document.getElementById('settings-btn')?.addEventListener('click', () => {
   if (desktop?.agent) {
     hydrateAgentSettingsModal(agentSettingsCache);
     populateMicSelector().catch(() => {});
+    refreshMacPermissionsUi().catch(() => {});
   }
   store.setSettingsOpen(true);
 });
@@ -1085,6 +1266,27 @@ document.getElementById('settings-close-btn')?.addEventListener('click', () => {
 });
 document.getElementById('settings-cancel-btn')?.addEventListener('click', () => {
   store.setSettingsOpen(false);
+});
+document.getElementById('settings-test-voice-btn')?.addEventListener('click', async () => {
+  const btn = document.getElementById('settings-test-voice-btn');
+  const preset = document.getElementById('settings-voice-preset')?.value || 'auto';
+  const lang = document.getElementById('settings-voice-lang')?.value || 'auto';
+  const useEnglish = preset === 'ryan' || (lang === 'en' && preset !== 'shakir' && preset !== 'salma' && preset !== 'hamed');
+  const sample = useEnglish
+    ? 'Hello! I am Jarvis, all systems are online and ready.'
+    : 'أهلاً بيك يا بطل! أنا جارفيس، جاهز أشتغل معاك النهارده.';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Playing…';
+  }
+  try {
+    await voice.speak(sample, { lang, voicePreset: preset, ignoreVoiceToggle: true });
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = 'Test Voice 🔊';
+    }
+  }
 });
 document.getElementById('settings-modal')?.addEventListener('click', (e) => {
   if (e.target.id === 'settings-modal') {
@@ -1122,11 +1324,19 @@ document.getElementById('settings-form')?.addEventListener('submit', (e) => {
       roots: roots.length ? roots : agentSettingsCache.roots,
       commandTimeoutSec: Number(document.getElementById('settings-agent-timeout')?.value) || 60,
       speakReplies: Boolean(document.getElementById('settings-agent-speak')?.checked),
+      voiceLanguage: document.getElementById('settings-voice-lang')?.value || 'auto',
+      voicePreset: document.getElementById('settings-voice-preset')?.value || 'auto',
+      perfMode: document.getElementById('settings-perf-mode')?.value || 'balanced',
+      computerUseMode: document.getElementById('settings-computer-use')?.value || 'drive',
+      humanMouse: Boolean(document.getElementById('settings-human-mouse')?.checked),
       clapWake: Boolean(document.getElementById('settings-clap-wake')?.checked),
       clapAutoCall: Boolean(document.getElementById('settings-clap-autocall')?.checked),
       clapSensitivity: document.getElementById('settings-clap-sensitivity')?.value || 'medium',
       openAtLogin: Boolean(document.getElementById('settings-open-login')?.checked),
     };
+    voice.setLanguage(agentPatch.voiceLanguage);
+    voice.setVoicePreset(agentPatch.voicePreset);
+    hologram.setPerformanceMode(agentPatch.perfMode);
     desktop.setAutoStart?.(agentPatch.openAtLogin).catch(() => {});
     desktop.agent
       .setSettings(agentPatch)
@@ -1149,9 +1359,20 @@ document.getElementById('settings-form')?.addEventListener('submit', (e) => {
   store.addLog('AI_CFG', `Switched engine to ${nextConfig.provider}`, 'ok');
 });
 
-// Keyboard shortcuts: Esc closes modal / cancels briefing; 1-5 switches scenes when not typing
+// Keyboard shortcuts: Double-Esc kill switch; Esc closes modal / cancels briefing; 1-5 switches scenes when not typing
+let lastEscAt = 0;
 window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
+    const now = Date.now();
+    if (desktop?.agent && now - lastEscAt <= 1000) {
+      lastEscAt = 0;
+      desktop.agent.cancel?.().catch(() => {});
+      voice.cancelSpeech();
+      store.addLog('KILL_SWITCH', 'Double-Esc emergency stop triggered', 'warn');
+      agentConsole?.handleEvent({ type: 'cancelled', message: 'Double-Esc Kill Switch — stopped immediately.' });
+      return;
+    }
+    lastEscAt = now;
     if (store.getState().settingsOpen) {
       store.setSettingsOpen(false);
     } else if (briefing.isRunning()) {

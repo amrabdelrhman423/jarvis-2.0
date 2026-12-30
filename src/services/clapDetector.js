@@ -354,22 +354,25 @@ export function createClapDetector({
         }
         const rms = Math.sqrt(sumSq / timeData.length);
 
-        analyser.getByteFrequencyData(freqData);
-        let lowSum = 0;
-        let lowCount = 0;
-        for (let i = lowStart; i <= lowEnd; i++) {
-          lowSum += freqData[i];
-          lowCount += 1;
+        let highRatio = 0;
+        if (rms >= 0.025 || peak >= 0.08) {
+          analyser.getByteFrequencyData(freqData);
+          let lowSum = 0;
+          let lowCount = 0;
+          for (let i = lowStart; i <= lowEnd; i++) {
+            lowSum += freqData[i];
+            lowCount += 1;
+          }
+          let highSum = 0;
+          let highCount = 0;
+          for (let i = highStart; i <= highEnd; i++) {
+            highSum += freqData[i];
+            highCount += 1;
+          }
+          const lowAvg = lowCount ? lowSum / lowCount : 1;
+          const highAvg = highCount ? highSum / highCount : 0;
+          highRatio = highAvg / Math.max(1, lowAvg);
         }
-        let highSum = 0;
-        let highCount = 0;
-        for (let i = highStart; i <= highEnd; i++) {
-          highSum += freqData[i];
-          highCount += 1;
-        }
-        const lowAvg = lowCount ? lowSum / lowCount : 1;
-        const highAvg = highCount ? highSum / highCount : 0;
-        const highRatio = highAvg / Math.max(1, lowAvg);
 
         classifier.processFrame({ rms, peak, highRatio, now });
       }, 20);

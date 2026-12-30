@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createAgentService } from '../electron/agent/agentService.mjs';
 import { getDefaultRoot } from '../electron/agent/workspace.mjs';
-import { renderMarkdownSafe } from '../src/components/AgentConsole.js';
+import { extractSpokenSummary, renderMarkdownSafe } from '../src/components/AgentConsole.js';
 
 test('renderMarkdownSafe escapes HTML and formats code blocks, headings, lists, and inline code', () => {
   const md = [
@@ -22,6 +22,12 @@ test('renderMarkdownSafe escapes HTML and formats code blocks, headings, lists, 
   assert.match(html, /<code class="md-inline-code">v24\.15\.0<\/code>/);
   assert.match(html, /data-copy-code="1"/);
   assert.match(html, /cmd \/c npm test/);
+});
+
+test('extractSpokenSummary handles Arabic sentences and question marks', () => {
+  const ar = 'تم فحص المشروع بنجاح؟ كل الاختبارات نجحت! جملة ثالثة طويلة.';
+  const summary = extractSpokenSummary(ar);
+  assert.equal(summary, 'تم فحص المشروع بنجاح؟ كل الاختبارات نجحت!');
 });
 
 test('agentService maps ADK events, pauses for approval, and resumes with confirmation payload', async () => {

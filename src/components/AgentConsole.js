@@ -143,11 +143,24 @@ export function extractSpokenSummary(text) {
     .replace(/\s+/g, ' ')
     .trim();
   if (!clean) return '';
-  const sentences = clean.match(/[^.!?]+[.!?]?/g) || [clean];
-  return sentences.slice(0, 2).join(' ').trim().slice(0, 240);
+  const sentences = clean.match(/[^.!?؟؛]+[.!?؟؛]?/g) || [clean];
+  return sentences
+    .slice(0, 2)
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .join(' ')
+    .slice(0, 240);
 }
 
 const QUICK_PROMPTS = [
+  {
+    label: 'Observe Screen',
+    prompt: 'Take a screenshot of my screen and tell me what is currently open.',
+  },
+  {
+    label: 'Open Windows',
+    prompt: 'List my currently open apps and windows.',
+  },
   {
     label: 'PC Languages & Shell',
     prompt: 'What programming languages, SDK versions, and terminal shell are installed on my PC? Note any PATH issues.',
@@ -226,13 +239,13 @@ export function createAgentConsole({
           if (item.kind === 'user') {
             return `<div class="agent-msg agent-msg-user">
               <div class="agent-msg-role">YOU</div>
-              <div class="agent-msg-body">${escapeHtml(item.text)}</div>
+              <div class="agent-msg-body" dir="auto">${escapeHtml(item.text)}</div>
             </div>`;
           }
           if (item.kind === 'assistant') {
             return `<div class="agent-msg agent-msg-bot">
               <div class="agent-msg-role">JARVIS</div>
-              <div class="agent-msg-md">${renderMarkdownSafe(item.text)}</div>
+              <div class="agent-msg-md" dir="auto">${renderMarkdownSafe(item.text)}</div>
             </div>`;
           }
           if (item.kind === 'tool') {
@@ -279,6 +292,15 @@ export function createAgentConsole({
                   : ''
               }
             </div>`;
+          }
+          if (item.kind === 'screenshot') {
+            return `<details class="agent-screenshot-card">
+              <summary class="agent-screenshot-head">
+                <span>🖥 Screen Capture (${escapeHtml(item.width)}×${escapeHtml(item.height)})</span>
+                <span class="agent-tool-badge">VISION</span>
+              </summary>
+              <img class="agent-screenshot-img" src="${escapeHtml(item.dataUrl)}" alt="Captured screen preview" />
+            </details>`;
           }
           if (item.kind === 'notice') {
             return `<div class="agent-notice ${item.level === 'error' ? 'is-error' : ''}">${escapeHtml(item.text)}</div>`;
@@ -359,6 +381,21 @@ export function createAgentConsole({
       syncStatus(label, isBusyFlag);
     },
 
+    hydrateHistory(messages = []) {
+      items.length = 0;
+      toolMap.clear();
+      approvalMap.clear();
+      for (const msg of Array.isArray(messages) ? messages : []) {
+        if (!msg || !msg.text) continue;
+        items.push({
+          kind: msg.role === 'assistant' ? 'assistant' : 'user',
+          text: String(msg.text),
+        });
+      }
+      syncStatus('READY', false);
+      render();
+    },
+
     handleEvent(ev) {
       if (!ev || typeof ev !== 'object') return;
 
@@ -432,6 +469,17 @@ export function createAgentConsole({
 
       if (ev.type === 'text') {
         items.push({ kind: 'assistant', text: ev.text });
+        render();
+        return;
+      }
+
+      if (ev.type === 'screenshot' && ev.dataUrl) {
+        items.push({
+          kind: 'screenshot',
+          dataUrl: ev.dataUrl,
+          width: ev.width || 0,
+          height: ev.height || 0,
+        });
         render();
         return;
       }
