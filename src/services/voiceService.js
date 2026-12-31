@@ -64,6 +64,7 @@ export function createVoiceService(store) {
       : null;
 
   const isDesktop = typeof window !== 'undefined' && Boolean(window.jarvisDesktop?.isDesktop);
+  const spectrumScratch = new Float32Array(32);
   let voiceLanguage = 'auto';
   let voicePreset = 'auto';
   let recognition = null;
@@ -81,6 +82,28 @@ export function createVoiceService(store) {
   let playbackTimeout = null;
   let playbackResolve = null;
 
+  function extractSpectrumBands(analyser, freqBuf) {
+    analyser.getByteFrequencyData(freqBuf);
+    // Focus on vocal range (bins 1..48 for fftSize=256) mapped onto 32 smooth bands
+    const maxBin = Math.min(freqBuf.length - 1, 48);
+    const minBin = 1;
+    const span = Math.max(1, maxBin - minBin);
+    for (let i = 0; i < spectrumScratch.length; i++) {
+      const start = minBin + Math.floor((i / spectrumScratch.length) * span);
+      const end = Math.max(start, minBin + Math.floor(((i + 1) / spectrumScratch.length) * span));
+      let sum = 0;
+      let count = 0;
+      for (let b = start; b <= end && b < freqBuf.length; b++) {
+        sum += freqBuf[b];
+        count += 1;
+      }
+      const avg = count ? sum / count / 255 : 0;
+      // Gentle nonlinear boost for lower vocal harmonics
+      spectrumScratch[i] = Math.min(1, Math.pow(avg, 0.85) * 1.25);
+    }
+    store.setAudioBands?.(spectrumScratch);
+  }
+
   function stopPulse() {
     if (pulseTimer !== null) {
       clearInterval(pulseTimer);
@@ -88,6 +111,7 @@ export function createVoiceService(store) {
     }
     store.setSpeaking(false);
     store.setAudioLevel(0);
+    store.setAudioBands?.(null);
   }
 
   function startPulse() {
@@ -98,6 +122,13 @@ export function createVoiceService(store) {
       tick += 0.35;
       const level = 0.28 + 0.55 * Math.abs(Math.sin(tick) * Math.cos(tick * 0.43 + 0.8));
       store.setAudioLevel(level);
+      for (let i = 0; i < spectrumScratch.length; i++) {
+        const u = i / (spectrumScratch.length - 1);
+        const envelope = Math.sin(u * Math.PI);
+        const wave = 0.3 + 0.7 * Math.abs(Math.sin(tick * 2.2 + i * 0.55) * Math.cos(tick * 1.1 - i * 0.28));
+        spectrumScratch[i] = Math.min(1, level * (0.35 + 0.85 * envelope) * wave);
+      }
+      store.setAudioBands?.(spectrumScratch);
     }, 65);
   }
 
@@ -268,6 +299,7 @@ export function createVoiceService(store) {
       playbackSource = source;
 
       const data = new Uint8Array(analyser.frequencyBinCount);
+      const freqData = new Uint8Array(analyser.frequencyBinCount);
       store.setSpeaking(true);
 
       await new Promise((resolve) => {
@@ -290,8 +322,9 @@ export function createVoiceService(store) {
             sumSq += norm * norm;
           }
           const rms = Math.sqrt(sumSq / data.length);
-          const level = Math.min(1, Math.max(0.08, rms * 3.8));
+          const level = Math.min(1, Math.max(0.08, rms * 4.2));
           store.setAudioLevel(level);
+          extractSpectrumBands(analyser, freqData);
         }, 40);
 
         source.onended = finish;
@@ -354,6 +387,7 @@ export function createVoiceService(store) {
       micAudioCtx = null;
     }
     store.setAudioLevel(0);
+    store.setAudioBands?.(null);
     if (mediaStream) {
       try {
         mediaStream.getTracks().forEach((track) => track.stop());
@@ -376,6 +410,7 @@ export function createVoiceService(store) {
       analyser.fftSize = 256;
       source.connect(analyser);
       const data = new Uint8Array(analyser.frequencyBinCount);
+      const freqData = new Uint8Array(analyser.frequencyBinCount);
       const startedAt = Date.now();
       let heardSpeech = false;
       let lastLoudAt = startedAt;
@@ -390,6 +425,7 @@ export function createVoiceService(store) {
         const rms = Math.sqrt(sumSq / data.length);
         const level = Math.min(1, Math.max(0.08, rms * 4.2));
         store.setAudioLevel(level);
+        extractSpectrumBands(analyser, freqData);
 
         if (autoStopOnSilence && typeof onSilenceStop === 'function') {
           const now = Date.now();

@@ -6,7 +6,8 @@ import { createDevTools, buildApprovalPreview } from './tools.mjs';
 import { createDevAgent, DEFAULT_AGENT_MODEL } from './devAgent.mjs';
 import { detectDevEnvironment } from './envDetect.mjs';
 import { createTaskStore } from '../../server/taskStore.mjs';
-import { classifyGuiRisk, mouseScroll, openApp, pressKey, setSystemVolume, typeText } from './computerUse.mjs';
+import { classifyGuiRisk, mouseScroll, openApp, performWindowAction, pressKey, resetLastObservedHash, setSystemVolume, typeText } from './computerUse.mjs';
+import { runComputerSkill } from './computerSkills.mjs';
 import { executeInstantCommand, parseInstantCommand } from './instantCommands.mjs';
 import { createChatMemoryStore } from './chatMemory.mjs';
 import { createTvStore } from './tvControl.mjs';
@@ -14,6 +15,21 @@ import { createTvStore } from './tvControl.mjs';
 const APP_NAME = 'jarvis_dev_agent';
 const USER_ID = 'local_dev';
 const DEFAULT_APPROVAL_TIMEOUT_MS = 5 * 60 * 1000;
+
+const GUI_TOOLS = new Set([
+  'observe_screen',
+  'computer_move',
+  'computer_click',
+  'computer_drag',
+  'computer_scroll',
+  'computer_type',
+  'computer_press_key',
+  'computer_act_sequence',
+  'open_app',
+  'focus_window',
+  'computer_wait',
+  'run_computer_skill',
+]);
 
 export function createAgentService({
   roots = [getDefaultRoot()],
@@ -26,6 +42,13 @@ export function createAgentService({
   perfMode = 'balanced',
   computerUseMode = 'drive',
   humanMouse = true,
+  cameraGestures = false,
+  cameraFistAction = 'close',
+  cameraSwipeAction = 'windows',
+  cameraShowRadar = true,
+  cameraTwoHands = false,
+  cameraFeel = 'smooth',
+  cameraDeviceId = '',
   clapWake = true,
   clapSensitivity = 'medium',
   clapAutoCall = true,
@@ -79,6 +102,19 @@ export function createAgentService({
       ? String(computerUseMode).toLowerCase()
       : 'drive',
     humanMouse: humanMouse !== false,
+    cameraGestures: Boolean(cameraGestures),
+    cameraFistAction: ['close', 'minimize'].includes(String(cameraFistAction || '').toLowerCase())
+      ? String(cameraFistAction).toLowerCase()
+      : 'close',
+    cameraSwipeAction: ['windows', 'desktops'].includes(String(cameraSwipeAction || '').toLowerCase())
+      ? String(cameraSwipeAction).toLowerCase()
+      : 'windows',
+    cameraShowRadar: cameraShowRadar !== false,
+    cameraTwoHands: Boolean(cameraTwoHands),
+    cameraFeel: ['smooth', 'fast', 'relaxed'].includes(String(cameraFeel || '').toLowerCase())
+      ? String(cameraFeel).toLowerCase()
+      : 'smooth',
+    cameraDeviceId: typeof cameraDeviceId === 'string' ? cameraDeviceId.trim() : '',
     clapWake: clapWake !== false,
     clapSensitivity: ['low', 'medium', 'high'].includes(String(clapSensitivity || '').toLowerCase())
       ? String(clapSensitivity).toLowerCase()
@@ -216,6 +252,8 @@ export function createAgentService({
     isBusy = true;
     activeAbortController = new AbortController();
     let pausedForApproval = false;
+    let usedGuiInTurn = false;
+    let lastSummaryLine = '';
 
     try {
       await ensureRunner();
@@ -239,7 +277,7 @@ export function createAgentService({
               const orig = fc.args?.originalFunctionCall || { name: 'unknown', args: {} };
               const preview = buildApprovalPreview(orig.name, orig.args || {}, workspace, settings.activeCwd);
               registerPendingApproval(fc.id, orig);
-              restoreAfterComputerUse();
+              if (usedGuiInTurn) restoreAfterComputerUse({ immediateHide: true });
               onEvent({
                 type: 'approval_request',
                 id: fc.id,
@@ -250,6 +288,9 @@ export function createAgentService({
                 preview: preview.detail,
               });
             } else {
+              if (GUI_TOOLS.has(fc.name)) {
+                usedGuiInTurn = true;
+              }
               onEvent({
                 type: 'tool_call',
                 id: fc.id || '',
@@ -266,9 +307,18 @@ export function createAgentService({
                 name: fr.name,
                 result: fr.response,
               });
+              // Keep Jarvis's cursor alive and informative while the model plans the next step
+              if (GUI_TOOLS.has(fr.name) && typeof onCursorEvent === 'function') {
+                onCursorEvent({
+                  type: 'thinking',
+                  label: 'JARVIS · THINKING',
+                  text: fr.name === 'observe_screen' ? 'Analyzing what I see…' : 'Planning next step…',
+                });
+              }
             }
           } else if (typeof part.text === 'string' && part.text.trim()) {
             const assistantText = part.text.trim();
+            lastSummaryLine = assistantText.split(/[\r\n.!?]/)[0].trim().slice(0, 48);
             if (chatMemory) {
               chatMemory.appendMessage('assistant', assistantText);
               onEvent({ type: 'sessions_changed' });
@@ -292,7 +342,9 @@ export function createAgentService({
       activeAbortController = null;
       isBusy = false;
       if (!pausedForApproval) {
-        restoreAfterComputerUse();
+        if (usedGuiInTurn) {
+          restoreAfterComputerUse({ summaryText: lastSummaryLine || 'Task complete ✓' });
+        }
         if (pendingNewChat) {
           pendingNewChat = false;
           startNewChat({ notifyReset: false });
@@ -315,6 +367,7 @@ export function createAgentService({
     const clean = String(text || '').trim();
     if (!clean) return Promise.resolve({ ok: false, error: 'Empty instruction' });
     turnScreenshotCount = 0;
+    resetLastObservedHash();
 
     const instant = parseInstantCommand(clean, lastInstantAction);
     if (instant?.kind === 'stop') {
@@ -332,25 +385,48 @@ export function createAgentService({
       return Promise.resolve({ ok: true, instant: true, newChat: true });
     }
 
+    if (instant?.kind === 'camera_gestures') {
+      settings.cameraGestures = Boolean(instant.enabled);
+      onEvent({ type: 'camera_gestures_toggle', enabled: settings.cameraGestures });
+      const msg = instant.isAr
+        ? settings.cameraGestures
+          ? 'شغّلت التحكم بالشاشات بالكاميرا يا ريس! حرّك إيدك قدام الكاميرا.'
+          : 'قفلت التحكم بالكاميرا.'
+        : settings.cameraGestures
+          ? 'Air Gestures camera control is now active, Boss.'
+          : 'Air Gestures camera control turned off.';
+      onEvent({ type: 'text', text: msg });
+      onEvent({ type: 'done' });
+      return Promise.resolve({ ok: true, instant: true, cameraGestures: settings.cameraGestures });
+    }
+
     if (
       instant &&
       !isBusy &&
       pendingApprovals.size === 0 &&
       settings.computerUseMode !== 'off' &&
-      (settings.computerUseMode === 'drive' || instant.kind === 'volume' || instant.kind === 'open_app')
+      (settings.computerUseMode === 'drive' ||
+        instant.kind === 'volume' ||
+        instant.kind === 'open_app' ||
+        instant.kind === 'window_action' ||
+        instant.kind === 'demo_mouse')
     ) {
       const toolForRisk =
-        instant.kind === 'scroll'
-          ? 'computer_scroll'
-          : instant.kind === 'press_key'
-            ? 'computer_press_key'
-            : instant.kind === 'type'
-              ? 'computer_type'
-              : instant.kind === 'open_app'
-                ? 'open_app'
-                : 'system_volume';
+        instant.kind === 'demo_mouse'
+          ? 'computer_move'
+          : instant.kind === 'window_action'
+            ? 'focus_window'
+            : instant.kind === 'scroll'
+              ? 'computer_scroll'
+              : instant.kind === 'press_key'
+                ? 'computer_press_key'
+                : instant.kind === 'type'
+                  ? 'computer_type'
+                  : instant.kind === 'open_app'
+                    ? 'open_app'
+                    : 'system_volume';
       const risk =
-        toolForRisk === 'system_volume'
+        toolForRisk === 'system_volume' || instant.kind === 'demo_mouse' || instant.kind === 'window_action'
           ? { level: 'safe' }
           : classifyGuiRisk(toolForRisk, instant, settings.computerUseMode);
 
@@ -358,19 +434,41 @@ export function createAgentService({
         const callId = `instant-${Date.now()}`;
         onEvent({ type: 'tool_call', id: callId, name: toolForRisk, args: instant });
         const needsHide = ['scroll', 'press_key', 'type'].includes(instant.kind);
+        if (typeof onCursorEvent === 'function' && instant.kind !== 'volume') {
+          onCursorEvent({ type: 'task_start', label: 'JARVIS · ACTIVE', text: 'Working…' });
+        }
         return (needsHide ? hideForComputerUse() : Promise.resolve())
           .then(() =>
             executeInstantCommand(instant, {
+              demoMouse: () => runComputerSkill('demo_virtual_mouse', {}, { onCursorEvent }),
+              windowAction: async (act) => {
+                const r = await performWindowAction(act);
+                if (r?.ok && Array.isArray(r.windows) && r.windows.length && typeof onCursorEvent === 'function') {
+                  onCursorEvent({
+                    type: 'gesture_switcher',
+                    windows: r.windows,
+                    activeIndex: typeof r.activeIndex === 'number' ? r.activeIndex : 0,
+                    dir: act === 'prev_window' ? 'left' : 'right',
+                    rect: r.rect || null,
+                  });
+                }
+                return r;
+              },
               mouseScroll: (opts) => mouseScroll({ ...opts, human: settings.humanMouse, onCursorEvent }),
-              pressKey,
-              typeText,
-              openApp,
+              pressKey: (opts) => pressKey({ ...opts, onCursorEvent }),
+              typeText: (opts) => typeText({ ...opts, onCursorEvent }),
+              openApp: (name) => openApp(name, { onCursorEvent }),
               setSystemVolume,
             }),
           )
           .then((res) => {
-            if (res.ok && ['scroll', 'press_key', 'volume'].includes(instant.kind)) {
+            if (res.ok && ['scroll', 'press_key', 'volume', 'window_action'].includes(instant.kind)) {
               lastInstantAction = instant;
+            }
+            if (needsHide || instant.kind === 'open_app') {
+              restoreAfterComputerUse({ summaryText: res.speech || 'Done ✓' });
+            } else if (instant.kind === 'demo_mouse' && typeof onCursorEvent === 'function') {
+              onCursorEvent({ type: 'task_end', text: 'Virtual mouse ready ✓', holdMs: 3200 });
             }
             onEvent({ type: 'tool_result', id: callId, name: res.tool, result: res.result });
             onEvent({ type: 'text', text: res.speech });
@@ -437,7 +535,7 @@ export function createAgentService({
   function cancel() {
     messageQueue.length = 0;
     clearPendingApprovals('cancel');
-    restoreAfterComputerUse();
+    restoreAfterComputerUse({ immediateHide: true });
     if (activeAbortController) {
       activeAbortController.abort();
       return { ok: true, cancelled: true };
@@ -534,6 +632,27 @@ export function createAgentService({
     }
     if (typeof patch.humanMouse === 'boolean') {
       next.humanMouse = patch.humanMouse;
+    }
+    if (typeof patch.cameraGestures === 'boolean') {
+      next.cameraGestures = patch.cameraGestures;
+    }
+    if (['close', 'minimize'].includes(String(patch.cameraFistAction || '').toLowerCase())) {
+      next.cameraFistAction = String(patch.cameraFistAction).toLowerCase();
+    }
+    if (['windows', 'desktops'].includes(String(patch.cameraSwipeAction || '').toLowerCase())) {
+      next.cameraSwipeAction = String(patch.cameraSwipeAction).toLowerCase();
+    }
+    if (typeof patch.cameraShowRadar === 'boolean') {
+      next.cameraShowRadar = patch.cameraShowRadar;
+    }
+    if (typeof patch.cameraTwoHands === 'boolean') {
+      next.cameraTwoHands = patch.cameraTwoHands;
+    }
+    if (['smooth', 'fast', 'relaxed'].includes(String(patch.cameraFeel || '').toLowerCase())) {
+      next.cameraFeel = String(patch.cameraFeel).toLowerCase();
+    }
+    if (typeof patch.cameraDeviceId === 'string') {
+      next.cameraDeviceId = patch.cameraDeviceId.trim();
     }
     const existing =
       next.model !== settings.model ||

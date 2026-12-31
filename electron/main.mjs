@@ -21,6 +21,9 @@ import { createAppServer, loadDotEnv, setRuntimeOptions } from '../server/server
 import { DEFAULT_AGENT_SETTINGS, loadDesktopAiConfig, saveDesktopAiConfig } from './configStore.mjs';
 import { createAgentService } from './agent/agentService.mjs';
 import { createWorkspaceGuard, getDefaultRoot } from './agent/workspace.mjs';
+import { grabActiveWindow, mouseClick, mouseScroll, moveWindowFast, moveWindowTo, performWindowAction, setDisplayMetrics } from './agent/computerUse.mjs';
+import { runComputerSkill } from './agent/computerSkills.mjs';
+import { shutdownWinInputHelper, warmUpWinInputHelper } from './agent/winInputHelper.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -48,6 +51,7 @@ let tray = null;
 let agentService = null;
 let isQuitting = false;
 let hiddenForComputerUse = false;
+let overlayTaskActive = false;
 
 function sendCursorOverlay(cmd) {
   if (!overlayWindow || overlayWindow.isDestroyed()) return;
@@ -69,9 +73,32 @@ function setOverlayVisible(visible) {
   }
 }
 
+function syncPrimaryDisplayMetrics() {
+  try {
+    const primary = screen.getPrimaryDisplay();
+    if (!primary?.bounds) return;
+    setDisplayMetrics({
+      width: primary.bounds.width,
+      height: primary.bounds.height,
+      scaleFactor: primary.scaleFactor || 1,
+    });
+    if (overlayWindow && !overlayWindow.isDestroyed()) {
+      overlayWindow.setBounds(primary.bounds);
+    }
+  } catch {
+    // ignore display query errors
+  }
+}
+
 function createCursorOverlay() {
   if (isSmokeTest) return;
-  const bounds = screen.getPrimaryDisplay().bounds;
+  const primary = screen.getPrimaryDisplay();
+  const bounds = primary.bounds;
+  setDisplayMetrics({
+    width: bounds.width,
+    height: bounds.height,
+    scaleFactor: primary.scaleFactor || 1,
+  });
   overlayWindow = new BrowserWindow({
     x: bounds.x,
     y: bounds.y,
@@ -106,6 +133,8 @@ function createCursorOverlay() {
 }
 
 async function hideForComputerUse() {
+  overlayTaskActive = true;
+  sendCursorOverlay({ type: 'task_start', label: 'JARVIS · ACTIVE', text: 'Working on your task…' });
   if (hiddenForComputerUse || !mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible()) return;
   hiddenForComputerUse = true;
   mainWindow.hide();
@@ -123,11 +152,24 @@ async function hideForComputerUse() {
       );
     });
   }
-  await new Promise((r) => setTimeout(r, 180));
+  await new Promise((r) => setTimeout(r, IS_MAC ? 150 : 90));
 }
 
-function restoreAfterComputerUse() {
-  sendCursorOverlay({ type: 'hide' });
+function restoreAfterComputerUse({ summaryText = '', immediateHide = false } = {}) {
+  const wasActive = overlayTaskActive || hiddenForComputerUse;
+  overlayTaskActive = false;
+  if (wasActive) {
+    if (immediateHide) {
+      sendCursorOverlay({ type: 'hide' });
+    } else {
+      sendCursorOverlay({
+        type: 'task_end',
+        label: 'JARVIS · DONE',
+        text: summaryText || 'Task complete ✓',
+        holdMs: 3200,
+      });
+    }
+  }
   if (!hiddenForComputerUse) return;
   hiddenForComputerUse = false;
   if (IS_MAC && typeof app.show === 'function') {
@@ -525,6 +567,83 @@ function registerIpcHandlers() {
     await shell.openExternal(url);
     return { ok: true };
   });
+
+  ipcMain.handle('computer:demo-mouse', async () => {
+    return await runComputerSkill('demo_virtual_mouse', {}, { onCursorEvent: sendCursorOverlay });
+  });
+
+  let lastFastMove = { hwnd: '', x: -99999, y: -99999, ts: 0 };
+
+  ipcMain.handle('gesture:window-grab', async () => {
+    lastFastMove = { hwnd: '', x: -99999, y: -99999, ts: 0 };
+    return await grabActiveWindow();
+  });
+
+  ipcMain.handle('gesture:window-move', async (_event, payload) => {
+    return await moveWindowTo(payload || {});
+  });
+
+  ipcMain.on('gesture:window-move-fast', (_event, payload) => {
+    if (!payload || !payload.hwnd) return;
+    const x = Math.round(Number(payload.x) || 0);
+    const y = Math.round(Number(payload.y) || 0);
+    const now = Date.now();
+    if (
+      payload.hwnd === lastFastMove.hwnd &&
+      Math.abs(x - lastFastMove.x) < 2 &&
+      Math.abs(y - lastFastMove.y) < 2
+    ) {
+      return;
+    }
+    if (now - lastFastMove.ts < 12 && payload.hwnd === lastFastMove.hwnd) return;
+    lastFastMove = { hwnd: payload.hwnd, x, y, ts: now };
+    moveWindowFast({ hwnd: payload.hwnd, x, y, width: payload.width || 0, height: payload.height || 0 });
+  });
+
+  ipcMain.handle('gesture:window-action', async (_event, payload) => {
+    return await performWindowAction(payload?.action, { hwnd: payload?.hwnd || '' });
+  });
+
+  ipcMain.handle('gesture:air-scroll', async (_event, payload) => {
+    return await mouseScroll({ deltaY: payload?.deltaY ?? -4, human: false });
+  });
+
+  ipcMain.handle('gesture:air-click', async (_event, payload) => {
+    const primary = screen.getPrimaryDisplay();
+    const b = primary?.bounds || { x: 0, y: 0, width: 1920, height: 1080 };
+    setDisplayMetrics({ width: b.width, height: b.height, scaleFactor: primary?.scaleFactor || 1 });
+    let tx = Math.round(Number(payload?.x) || 0);
+    let ty = Math.round(Number(payload?.y) || 0);
+    if (typeof payload?.normX === 'number' && typeof payload?.normY === 'number') {
+      tx = Math.round(b.x + Math.max(0, Math.min(1, payload.normX)) * b.width);
+      ty = Math.round(b.y + Math.max(0, Math.min(1, payload.normY)) * b.height);
+    }
+    tx = Math.max(b.x + 2, Math.min(b.x + b.width - 2, tx));
+    ty = Math.max(b.y + 2, Math.min(b.y + b.height - 2, ty));
+    return await mouseClick({
+      x: tx,
+      y: ty,
+      button: payload?.button === 'right' ? 'right' : 'left',
+      doubleClick: Boolean(payload?.doubleClick),
+      human: false,
+      restoreCursor: false,
+    });
+  });
+
+  ipcMain.on('gesture:overlay', (_event, cmd) => {
+    sendCursorOverlay(cmd);
+  });
+
+  ipcMain.handle('gesture:camera-permission', async () => {
+    warmUpWinInputHelper();
+    if (IS_MAC && typeof systemPreferences?.askForMediaAccess === 'function') {
+      const granted = await systemPreferences.askForMediaAccess('camera').catch(() => false);
+      return granted
+        ? { ok: true }
+        : { ok: false, error: 'Camera permission denied in macOS System Settings.' };
+    }
+    return { ok: true };
+  });
 }
 
 async function runSmokeTest() {
@@ -641,6 +760,13 @@ if (!hasLock) {
       perfMode: agentCfg.perfMode,
       computerUseMode: agentCfg.computerUseMode,
       humanMouse: agentCfg.humanMouse,
+      cameraGestures: agentCfg.cameraGestures,
+      cameraFistAction: agentCfg.cameraFistAction,
+      cameraSwipeAction: agentCfg.cameraSwipeAction,
+      cameraShowRadar: agentCfg.cameraShowRadar,
+      cameraTwoHands: agentCfg.cameraTwoHands,
+      cameraFeel: agentCfg.cameraFeel,
+      cameraDeviceId: agentCfg.cameraDeviceId,
       clapWake: agentCfg.clapWake,
       clapSensitivity: agentCfg.clapSensitivity,
       clapAutoCall: agentCfg.clapAutoCall,
@@ -672,22 +798,33 @@ if (!hasLock) {
       setOverlayVisible,
     });
 
+    const ALLOWED_PERMISSIONS = new Set(['media', 'audioCapture', 'videoCapture', 'camera', 'speaker-selection']);
     session.defaultSession.setPermissionCheckHandler((_wc, permission) => {
-      return permission === 'media' || permission === 'audioCapture' || permission === 'speaker-selection';
+      return ALLOWED_PERMISSIONS.has(permission);
     });
     session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
-      callback(permission === 'media' || permission === 'audioCapture' || permission === 'speaker-selection');
+      callback(ALLOWED_PERMISSIONS.has(permission));
     });
 
     registerIpcHandlers();
     const url = await startLocalServer();
     createWindow(url);
     createCursorOverlay();
+    try {
+      screen.on('display-metrics-changed', syncPrimaryDisplayMetrics);
+      screen.on('display-added', syncPrimaryDisplayMetrics);
+      screen.on('display-removed', syncPrimaryDisplayMetrics);
+    } catch {
+      // ignore screen listener errors
+    }
 
     if (isSmokeTest) {
       await runSmokeTest();
       return;
     }
+
+    // Pre-warm Windows Win32 input helper so first click/scroll/screenshot is instant
+    setTimeout(() => warmUpWinInputHelper(), 1200);
 
     createTray();
     try {
@@ -737,6 +874,7 @@ if (!hasLock) {
 
   app.on('will-quit', () => {
     globalShortcut.unregisterAll();
+    shutdownWinInputHelper();
     if (overlayWindow && !overlayWindow.isDestroyed()) {
       overlayWindow.destroy();
       overlayWindow = null;

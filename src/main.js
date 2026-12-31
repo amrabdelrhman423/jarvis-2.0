@@ -5,6 +5,7 @@ import { createAgentConsole, extractSpokenSummary } from './components/AgentCons
 import { createSoundFx } from './services/soundFx.js';
 import { createVoiceService } from './services/voiceService.js';
 import { createClapDetector } from './services/clapDetector.js';
+import { createCameraGestureService } from './services/cameraGestureService.js';
 import { createBriefingController } from './services/briefingController.js';
 import { askJarvis } from './services/aiBrain.js';
 
@@ -55,6 +56,13 @@ let agentSettingsCache = {
   perfMode: 'balanced',
   computerUseMode: 'drive',
   humanMouse: true,
+  cameraGestures: false,
+  cameraFistAction: 'close',
+  cameraSwipeAction: 'windows',
+  cameraShowRadar: true,
+  cameraTwoHands: false,
+  cameraFeel: 'smooth',
+  cameraDeviceId: '',
   clapWake: true,
   clapSensitivity: 'medium',
   clapAutoCall: true,
@@ -62,6 +70,7 @@ let agentSettingsCache = {
 };
 let agentConsole = null;
 let clapDetector = null;
+let cameraGestures = null;
 
 function setHudView(nextView) {
   hudView = nextView === 'agent' && desktop?.agent ? 'agent' : 'dashboard';
@@ -88,6 +97,13 @@ function hydrateAgentSettingsModal(cfg) {
   const perfModeEl = document.getElementById('settings-perf-mode');
   const compUseEl = document.getElementById('settings-computer-use');
   const humanMouseEl = document.getElementById('settings-human-mouse');
+  const camGestEl = document.getElementById('settings-camera-gestures');
+  const camRadarEl = document.getElementById('settings-camera-radar');
+  const camTwoEl = document.getElementById('settings-camera-two-hands');
+  const camFeelEl = document.getElementById('settings-camera-feel');
+  const camFistEl = document.getElementById('settings-camera-fist');
+  const camSwipeEl = document.getElementById('settings-camera-swipe');
+  const camDevEl = document.getElementById('settings-camera-device');
   const clapWakeEl = document.getElementById('settings-clap-wake');
   const clapAutoEl = document.getElementById('settings-clap-autocall');
   const clapSensEl = document.getElementById('settings-clap-sensitivity');
@@ -105,6 +121,13 @@ function hydrateAgentSettingsModal(cfg) {
   if (perfModeEl && cfg.perfMode) perfModeEl.value = cfg.perfMode;
   if (compUseEl && cfg.computerUseMode) compUseEl.value = cfg.computerUseMode;
   if (humanMouseEl && typeof cfg.humanMouse === 'boolean') humanMouseEl.checked = cfg.humanMouse;
+  if (camGestEl && typeof cfg.cameraGestures === 'boolean') camGestEl.checked = cfg.cameraGestures;
+  if (camRadarEl && typeof cfg.cameraShowRadar === 'boolean') camRadarEl.checked = cfg.cameraShowRadar;
+  if (camTwoEl && typeof cfg.cameraTwoHands === 'boolean') camTwoEl.checked = cfg.cameraTwoHands;
+  if (camFeelEl && cfg.cameraFeel) camFeelEl.value = cfg.cameraFeel;
+  if (camFistEl && cfg.cameraFistAction) camFistEl.value = cfg.cameraFistAction;
+  if (camSwipeEl && cfg.cameraSwipeAction) camSwipeEl.value = cfg.cameraSwipeAction;
+  if (camDevEl && typeof cfg.cameraDeviceId === 'string') camDevEl.value = cfg.cameraDeviceId;
   updateComputerUsePill(cfg.computerUseMode || 'drive');
   if (clapWakeEl && typeof cfg.clapWake === 'boolean') clapWakeEl.checked = cfg.clapWake;
   if (clapAutoEl && typeof cfg.clapAutoCall === 'boolean') clapAutoEl.checked = cfg.clapAutoCall;
@@ -277,6 +300,7 @@ async function populateMicSelector() {
 }
 
 function triggerVoiceToggle({ autoStopOnSilence = false } = {}) {
+  userInteractedSinceBoot = true;
   voice.toggleListening({
     preferredDeviceId: getSavedMicId(),
     autoStopOnSilence,
@@ -361,6 +385,55 @@ function syncClapDetector() {
   } else {
     clapDetector.stop();
     updateClapPill('stopped');
+  }
+}
+
+function updateCameraGesturePill(status, errMsg = '') {
+  const pill = document.getElementById('pill-camera-gestures');
+  if (!pill) return;
+  if (status === 'active') {
+    pill.textContent = 'Air Gestures ✓';
+    pill.className = 'key-pill is-ok';
+    pill.title = 'Camera Air Gestures active (click to turn off)';
+  } else if (status === 'loading') {
+    pill.textContent = 'Air Gestures…';
+    pill.className = 'key-pill is-warn';
+    pill.title = 'Starting local hand tracker…';
+  } else if (status === 'error') {
+    pill.textContent = 'Air Gestures !';
+    pill.className = 'key-pill is-warn';
+    pill.title = errMsg || 'Camera unavailable or permission denied (click to retry)';
+  } else {
+    pill.textContent = 'Air Gestures Off';
+    pill.className = 'key-pill';
+    pill.title = 'Click to enable Camera Air Gestures (pinch to move, fist to close, palm to open)';
+  }
+}
+
+async function populateCameraSelector() {
+  const selectEl = document.getElementById('settings-camera-device');
+  if (!selectEl || !cameraGestures?.listVideoInputs) return;
+  const saved = agentSettingsCache.cameraDeviceId || '';
+  const list = await cameraGestures.listVideoInputs();
+  const opts = ['<option value="">Auto (Default Camera)</option>'];
+  for (const dev of list) {
+    const label = (dev.label || `Camera (${dev.deviceId.slice(0, 6)})`)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+    const id = String(dev.deviceId).replace(/"/g, '&quot;');
+    opts.push(`<option value="${id}"${dev.deviceId === saved ? ' selected' : ''}>${label}</option>`);
+  }
+  selectEl.innerHTML = opts.join('');
+}
+
+function syncCameraGestures() {
+  if (!cameraGestures) return;
+  if (agentSettingsCache.cameraGestures) {
+    cameraGestures.start({ deviceId: agentSettingsCache.cameraDeviceId || '' });
+  } else {
+    cameraGestures.stop();
+    updateCameraGesturePill('stopped');
   }
 }
 
@@ -581,6 +654,19 @@ if (desktop?.agent) {
     },
   });
 
+  cameraGestures = createCameraGestureService({
+    desktop,
+    sfx,
+    store,
+    getConfig: () => agentSettingsCache,
+    onStatusChange: (status, errMsg) => {
+      updateCameraGesturePill(status, errMsg);
+      if (status === 'error' && errMsg) {
+        store.addLog('AIR_GESTURE', errMsg, 'warn');
+      }
+    },
+  });
+
   desktop.agent
     .getSettings()
     .then((cfg) => {
@@ -592,8 +678,12 @@ if (desktop?.agent) {
         hologram.setPerformanceMode(agentSettingsCache.perfMode || 'balanced');
       }
       syncClapDetector();
+      syncCameraGestures();
     })
-    .catch(() => syncClapDetector());
+    .catch(() => {
+      syncClapDetector();
+      syncCameraGestures();
+    });
 
   desktop.getAutoStart?.()
     .then((info) => {
@@ -626,6 +716,21 @@ if (desktop?.agent) {
     store.addLog('COMPUTER_USE', `Switched mode to ${nextMode.toUpperCase()}`, 'ok');
   });
 
+  document.getElementById('pill-camera-gestures')?.addEventListener('click', async () => {
+    const nextEnabled = !agentSettingsCache.cameraGestures;
+    agentSettingsCache.cameraGestures = nextEnabled;
+    const saved = await desktop.agent.setSettings({ cameraGestures: nextEnabled }).catch(() => null);
+    if (saved) agentSettingsCache = { ...agentSettingsCache, ...saved };
+    hydrateAgentSettingsModal(agentSettingsCache);
+    syncCameraGestures();
+    store.addLog('AIR_GESTURE', nextEnabled ? 'Camera Air Gestures enabled' : 'Camera Air Gestures disabled', 'info');
+  });
+
+  document.getElementById('btn-show-gesture-guide')?.addEventListener('click', () => {
+    cameraGestures?.showGuide?.(7000);
+    store.addLog('AIR_GESTURE', 'Displayed on-screen Air Gestures guide', 'info');
+  });
+
   document.getElementById('btn-perm-screen')?.addEventListener('click', () => {
     desktop.computer?.openPermission?.('screen').catch(() => {});
   });
@@ -634,6 +739,22 @@ if (desktop?.agent) {
   });
   document.getElementById('btn-perm-refresh')?.addEventListener('click', () => {
     refreshMacPermissionsUi().catch(() => {});
+  });
+  document.getElementById('btn-test-virtual-mouse')?.addEventListener('click', async () => {
+    const btn = document.getElementById('btn-test-virtual-mouse');
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Moving…';
+    }
+    try {
+      await desktop.computer?.demoMouse?.();
+      store.addLog('MOUSE_DEMO', 'Animated Jarvis virtual mouse demo completed', 'ok');
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = 'Test Jarvis Mouse';
+      }
+    }
   });
 
   desktop.onKillSwitch?.(() => {
@@ -817,6 +938,10 @@ if (desktop?.agent) {
       store.addLog('ASSISTANT', ev.message || 'Assistant error', 'alert');
     } else if (ev.type === 'tasks_changed') {
       loadTasks();
+    } else if (ev.type === 'camera_gestures_toggle') {
+      agentSettingsCache.cameraGestures = Boolean(ev.enabled);
+      hydrateAgentSettingsModal(agentSettingsCache);
+      syncCameraGestures();
     } else if (ev.type === 'sessions_changed') {
       refreshSessionsUi(false);
     } else if (ev.type === 'reset') {
@@ -847,9 +972,101 @@ const hud = createHudRenderer(store);
 
 hologram.start();
 
+let hasRunStartup = false;
+let userInteractedSinceBoot = false;
+
+async function runStartupSequence() {
+  if (hasRunStartup) return;
+  hasRunStartup = true;
+  if (typeof document !== 'undefined' && document.hidden) return;
+
+  // 1. Trigger holographic reactor ignition + staggered panel reveal + chime
+  if (typeof document !== 'undefined' && document.body) {
+    document.body.classList.add('is-booting');
+    setTimeout(() => {
+      document.body?.classList.remove('is-booting');
+    }, 1750);
+  }
+  hologram.triggerBoot?.();
+  sfx.playBootUp?.();
+
+  if (hudView !== 'agent') return;
+
+  const isArabic = agentSettingsCache.voiceLanguage === 'ar';
+  const greetingText = isArabic
+    ? 'أهلاً يا ريس، مرحباً بك. جميع الأنظمة جاهزة.'
+    : 'Hello Boss, welcome back. All systems are online and ready.';
+
+  syncAgentHoloReadout({
+    pill: '● INITIALIZING NEURAL CORE',
+    state: 'busy',
+    metric: 'BOOTING',
+    sublabel: 'CALIBRATING HOLOGRAM MATRIX',
+    subtitle: isArabic ? 'جارٍ تشغيل الأنظمة…' : 'Initializing systems…',
+  });
+
+  await new Promise((resolve) => setTimeout(resolve, 520));
+  if (userInteractedSinceBoot) return;
+
+  syncAgentHoloReadout({
+    pill: isArabic ? '● أهلاً يا ريس' : '● WELCOME, BOSS',
+    state: 'ready',
+    metric: 'HELLO BOSS',
+    sublabel: 'ALL SYSTEMS ONLINE',
+    subtitle: greetingText,
+  });
+
+  const canSpeak =
+    store.getState().voiceEnabled && agentSettingsCache.speakReplies !== false;
+  if (canSpeak && !userInteractedSinceBoot) {
+    await voice.speak(greetingText);
+  } else {
+    await new Promise((resolve) => setTimeout(resolve, 3200));
+  }
+
+  if (!userInteractedSinceBoot && !store.getState().isListening) {
+    const modeLabel = agentSettingsCache.model === 'gemini-3-flash-preview' ? 'DEEP MODE' : 'FAST MODE';
+    syncAgentHoloReadout({
+      pill: '● NEURAL CORE READY',
+      state: 'ready',
+      metric: 'ONLINE',
+      sublabel: `JARVIS · ${modeLabel}`,
+      subtitle: `Standing by. Press the orb or ${PTT_HOTKEY} to speak.`,
+    });
+  }
+}
+
+if (desktop?.agent?.getSettings) {
+  let started = false;
+  const startOnce = () => {
+    if (started) return;
+    started = true;
+    runStartupSequence().catch(() => {});
+  };
+  const fallbackTimer = setTimeout(startOnce, 900);
+  desktop.agent
+    .getSettings()
+    .then((cfg) => {
+      if (cfg) {
+        agentSettingsCache = { ...agentSettingsCache, ...cfg };
+        voice?.setLanguage?.(agentSettingsCache.voiceLanguage || 'auto');
+        voice?.setVoicePreset?.(agentSettingsCache.voicePreset || 'auto');
+        hologram?.setPerformanceMode?.(agentSettingsCache.perfMode || 'balanced');
+      }
+    })
+    .catch(() => {})
+    .finally(() => {
+      clearTimeout(fallbackTimer);
+      startOnce();
+    });
+} else {
+  setTimeout(() => runStartupSequence().catch(() => {}), 250);
+}
+
 async function handleQuery(rawText) {
   const query = String(rawText || '').trim();
   if (!query) return;
+  userInteractedSinceBoot = true;
 
   briefing.cancel();
   store.wake();
@@ -934,9 +1151,12 @@ function updateClock() {
 updateClock();
 setInterval(updateClock, 1000);
 
-// Poll real local Node server OS telemetry; gracefully mark offline when hosted statically
+// Poll real local Node server OS telemetry; gracefully pause when unfocused during Air Gestures
 async function pollMetrics() {
-  if (typeof document !== 'undefined' && document.hidden) return;
+  if (typeof document !== 'undefined') {
+    if (document.hidden) return;
+    if (cameraGestures?.isRunning?.() && typeof document.hasFocus === 'function' && !document.hasFocus()) return;
+  }
   const isHttp = /^https?:$/.test(window.location.protocol);
   if (isHttp) {
     try {
@@ -969,7 +1189,10 @@ async function pollMetrics() {
 
 async function pollWorkspaceTelemetry(force = false) {
   if (!/^https?:$/.test(window.location.protocol)) return;
-  if (!force && ((typeof document !== 'undefined' && document.hidden) || hudView === 'agent')) return;
+  if (!force && typeof document !== 'undefined') {
+    if (document.hidden || hudView === 'agent') return;
+    if (cameraGestures?.isRunning?.() && typeof document.hasFocus === 'function' && !document.hasFocus()) return;
+  }
   try {
     const res = await fetch(`/api/workspace-telemetry${force ? '?force=1' : ''}`, { cache: 'no-store' });
     if (res.ok) {
@@ -1022,6 +1245,10 @@ if (typeof document !== 'undefined') {
     }
   });
 }
+window.addEventListener('focus', () => {
+  updateClock();
+  pollMetrics();
+});
 
 // Event Bindings
 document.getElementById('standby-orb-trigger')?.addEventListener('click', () => {
@@ -1238,6 +1465,7 @@ function setSettingsTab(tabName) {
   });
   if (target === 'computer' && desktop?.agent) {
     refreshMacPermissionsUi().catch(() => {});
+    populateCameraSelector().catch(() => {});
   }
 }
 
@@ -1257,6 +1485,7 @@ document.getElementById('settings-btn')?.addEventListener('click', () => {
   if (desktop?.agent) {
     hydrateAgentSettingsModal(agentSettingsCache);
     populateMicSelector().catch(() => {});
+    populateCameraSelector().catch(() => {});
     refreshMacPermissionsUi().catch(() => {});
   }
   store.setSettingsOpen(true);
@@ -1329,6 +1558,13 @@ document.getElementById('settings-form')?.addEventListener('submit', (e) => {
       perfMode: document.getElementById('settings-perf-mode')?.value || 'balanced',
       computerUseMode: document.getElementById('settings-computer-use')?.value || 'drive',
       humanMouse: Boolean(document.getElementById('settings-human-mouse')?.checked),
+      cameraGestures: Boolean(document.getElementById('settings-camera-gestures')?.checked),
+      cameraShowRadar: Boolean(document.getElementById('settings-camera-radar')?.checked),
+      cameraTwoHands: Boolean(document.getElementById('settings-camera-two-hands')?.checked),
+      cameraFeel: document.getElementById('settings-camera-feel')?.value || 'smooth',
+      cameraFistAction: document.getElementById('settings-camera-fist')?.value || 'close',
+      cameraSwipeAction: document.getElementById('settings-camera-swipe')?.value || 'windows',
+      cameraDeviceId: document.getElementById('settings-camera-device')?.value || '',
       clapWake: Boolean(document.getElementById('settings-clap-wake')?.checked),
       clapAutoCall: Boolean(document.getElementById('settings-clap-autocall')?.checked),
       clapSensitivity: document.getElementById('settings-clap-sensitivity')?.value || 'medium',
@@ -1341,11 +1577,18 @@ document.getElementById('settings-form')?.addEventListener('submit', (e) => {
     desktop.agent
       .setSettings(agentPatch)
       .then((saved) => {
+        const prevCamId = agentSettingsCache.cameraDeviceId || '';
         if (saved) {
           agentSettingsCache = { ...agentSettingsCache, ...saved };
           hydrateAgentSettingsModal(agentSettingsCache);
         }
         syncClapDetector();
+        if (prevCamId !== (agentSettingsCache.cameraDeviceId || '') && cameraGestures?.isRunning?.()) {
+          cameraGestures.stop();
+        }
+        cameraGestures?.setTwoHands?.(Boolean(agentSettingsCache.cameraTwoHands));
+        cameraGestures?.setFeel?.(agentSettingsCache.cameraFeel || 'smooth');
+        syncCameraGestures();
         if (micEl) {
           clapDetector?.stop();
           syncClapDetector();

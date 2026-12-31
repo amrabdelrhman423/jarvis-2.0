@@ -16,6 +16,13 @@ export const DEFAULT_AGENT_SETTINGS = {
   perfMode: 'balanced',
   computerUseMode: 'drive',
   humanMouse: true,
+  cameraGestures: false,
+  cameraFistAction: 'close',
+  cameraSwipeAction: 'windows',
+  cameraShowRadar: true,
+  cameraTwoHands: false,
+  cameraFeel: 'smooth',
+  cameraDeviceId: '',
   clapWake: true,
   clapSensitivity: 'medium',
   clapAutoCall: true,
@@ -52,6 +59,19 @@ function normalizeAgentSettings(raw) {
     ? String(raw.computerUseMode).toLowerCase()
     : DEFAULT_AGENT_SETTINGS.computerUseMode;
   const humanMouse = typeof raw.humanMouse === 'boolean' ? raw.humanMouse : DEFAULT_AGENT_SETTINGS.humanMouse;
+  const cameraGestures = typeof raw.cameraGestures === 'boolean' ? raw.cameraGestures : DEFAULT_AGENT_SETTINGS.cameraGestures;
+  const cameraFistAction = ['close', 'minimize'].includes(String(raw.cameraFistAction || '').toLowerCase())
+    ? String(raw.cameraFistAction).toLowerCase()
+    : DEFAULT_AGENT_SETTINGS.cameraFistAction;
+  const cameraSwipeAction = ['windows', 'desktops'].includes(String(raw.cameraSwipeAction || '').toLowerCase())
+    ? String(raw.cameraSwipeAction).toLowerCase()
+    : DEFAULT_AGENT_SETTINGS.cameraSwipeAction;
+  const cameraShowRadar = typeof raw.cameraShowRadar === 'boolean' ? raw.cameraShowRadar : DEFAULT_AGENT_SETTINGS.cameraShowRadar;
+  const cameraTwoHands = typeof raw.cameraTwoHands === 'boolean' ? raw.cameraTwoHands : DEFAULT_AGENT_SETTINGS.cameraTwoHands;
+  const cameraFeel = ['smooth', 'fast', 'relaxed'].includes(String(raw.cameraFeel || '').toLowerCase())
+    ? String(raw.cameraFeel).toLowerCase()
+    : DEFAULT_AGENT_SETTINGS.cameraFeel;
+  const cameraDeviceId = typeof raw.cameraDeviceId === 'string' ? raw.cameraDeviceId.trim() : '';
   const clapWake = typeof raw.clapWake === 'boolean' ? raw.clapWake : DEFAULT_AGENT_SETTINGS.clapWake;
   const clapSensitivity = ['low', 'medium', 'high'].includes(String(raw.clapSensitivity || '').toLowerCase())
     ? String(raw.clapSensitivity).toLowerCase()
@@ -70,6 +90,13 @@ function normalizeAgentSettings(raw) {
     perfMode,
     computerUseMode,
     humanMouse,
+    cameraGestures,
+    cameraFistAction,
+    cameraSwipeAction,
+    cameraShowRadar,
+    cameraTwoHands,
+    cameraFeel,
+    cameraDeviceId,
     clapWake,
     clapSensitivity,
     clapAutoCall,

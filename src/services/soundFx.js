@@ -43,6 +43,11 @@ export function createSoundFx(store) {
   }
 
   return {
+    playBootUp() {
+      tone(160, 320, 0.48, 'sine', 0.048, 0);
+      tone(240, 540, 0.42, 'triangle', 0.032, 0.12);
+      tone(480, 880, 0.36, 'sine', 0.035, 0.26);
+    },
     playWake() {
       tone(190, 520, 0.42, 'sine', 0.055, 0);
       tone(380, 760, 0.34, 'triangle', 0.028, 0.08);
@@ -58,6 +63,26 @@ export function createSoundFx(store) {
     playRollbackSuccess() {
       tone(420, 640, 0.18, 'sine', 0.04, 0);
       tone(640, 880, 0.24, 'sine', 0.04, 0.12);
+    },
+    playGestureGrab() {
+      tone(340, 560, 0.11, 'sine', 0.032, 0);
+    },
+    playGestureClick() {
+      tone(720, 960, 0.065, 'sine', 0.036, 0);
+    },
+    playGestureDoubleClick() {
+      tone(720, 980, 0.06, 'sine', 0.036, 0);
+      tone(860, 1180, 0.07, 'triangle', 0.038, 0.075);
+    },
+    playGestureTick() {
+      tone(620, 760, 0.055, 'sine', 0.022, 0);
+    },
+    playGestureSnap() {
+      tone(520, 820, 0.13, 'sine', 0.034, 0);
+      tone(760, 980, 0.11, 'triangle', 0.022, 0.05);
+    },
+    playGestureClose() {
+      tone(480, 220, 0.16, 'sine', 0.034, 0);
     },
   };
 }

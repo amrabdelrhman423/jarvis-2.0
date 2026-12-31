@@ -43,6 +43,8 @@ const MIME_TYPES = {
   '.webp': 'image/webp',
   '.ico': 'image/x-icon',
   '.md': 'text/markdown; charset=utf-8',
+  '.wasm': 'application/wasm',
+  '.task': 'application/octet-stream',
 };
 
 export function loadDotEnv(baseDir = ROOT_DIR) {
@@ -364,10 +366,15 @@ function serveStaticFile(reqUrl, res, method = 'GET') {
 
   const pathname = rawPath;
 
-  const relativePath = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
-  const resolved = path.resolve(ROOT_DIR, relativePath);
+  let baseDir = ROOT_DIR;
+  let relativePath = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
+  if (pathname.startsWith('/vendor/vision/')) {
+    baseDir = path.join(ROOT_DIR, 'node_modules', '@mediapipe', 'tasks-vision');
+    relativePath = pathname.slice('/vendor/vision/'.length);
+  }
+  const resolved = path.resolve(baseDir, relativePath);
 
-  if (!resolved.startsWith(ROOT_DIR + path.sep) && resolved !== ROOT_DIR) {
+  if (!resolved.startsWith(baseDir + path.sep) && resolved !== baseDir) {
     res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end('Forbidden');
     return;

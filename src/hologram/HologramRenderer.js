@@ -66,7 +66,11 @@ export function createHologramRenderer(canvas, store) {
 
   let alertMix = store.getState().theme === 'alert' ? 1 : 0;
   let callMix = store.getState().isListening ? 1 : 0;
+  let speakMix = store.getState().isSpeaking ? 1 : 0;
   let activeMix = store.getState().mode === 'active' ? 1 : 0;
+  let bootProgress = 1;
+  let bootActive = false;
+  const smoothBands = new Float32Array(32);
   let smoothCx = null;
   let smoothActiveCy = null;
   let smoothBaseY = null;
@@ -360,35 +364,57 @@ export function createHologramRenderer(canvas, store) {
     ctx.restore();
   }
 
-  function drawOrbScene(cx, cy, fov, palette, pulse, alpha) {
+  function drawOrbScene(cx, cy, fov, palette, pulse, alpha, bootEase = 1, bootSpinBoost = 0) {
     if (alpha <= 0.01) return;
     ctx.save();
     ctx.globalAlpha = alpha;
-    const sphereScale = fov * (0.21 + pulse * 0.015);
+    const scaleMult = 0.32 + 0.68 * bootEase;
+    const effFov = fov * scaleMult;
+    const sphereScale = effFov * (0.21 + pulse * 0.022);
+    const spinTime = time + bootSpinBoost;
 
     // Core inner volumetric glow
-    const glow = ctx.createRadialGradient(cx, cy, 4, cx, cy, sphereScale * 1.45);
-    glow.addColorStop(0, 'rgba(235, 255, 245, 0.95)');
-    glow.addColorStop(0.28, rgba(palette.bright, 0.72));
-    glow.addColorStop(0.58, rgba(palette.primary, 0.22));
+    const glow = ctx.createRadialGradient(cx, cy, 4, cx, cy, sphereScale * 1.55);
+    glow.addColorStop(0, 'rgba(240, 255, 248, 0.96)');
+    glow.addColorStop(0.24, rgba(palette.bright, 0.78));
+    glow.addColorStop(0.56, rgba(palette.primary, 0.25));
     glow.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = glow;
     ctx.beginPath();
-    ctx.arc(cx, cy, sphereScale * 1.45, 0, Math.PI * 2);
+    ctx.arc(cx, cy, sphereScale * 1.55, 0, Math.PI * 2);
     ctx.fill();
 
-    // Subtle 3D wireframe sphere
-    ctx.strokeStyle = rgba(palette.primary, 0.24);
+    // Subtle 3D wireframe sphere (latitudes + meridians)
+    ctx.strokeStyle = rgba(palette.primary, 0.26);
     ctx.lineWidth = 0.9;
-    const radius = 0.72 + pulse * 0.06;
+    const radius = 0.72 + pulse * 0.08;
     for (let lat = -60; lat <= 60; lat += 30) {
       ctx.beginPath();
       for (let lon = 0; lon <= 360; lon += 12) {
         let p = latLonToSphere(lat, lon, radius);
-        p = rotateY(p, time * 0.3 + yawOffset);
+        p = rotateY(p, spinTime * 0.3 + yawOffset);
         p = rotateX(p, 0.28 + pitchOffset);
-        const s = project3D(p, cx, cy, fov, 4.1);
+        const s = project3D(p, cx, cy, effFov, 4.1);
         if (lon === 0) ctx.moveTo(s.x, s.y);
+        else ctx.lineTo(s.x, s.y);
+      }
+      ctx.stroke();
+    }
+    ctx.strokeStyle = rgba(palette.bright, 0.16);
+    for (let lon = 0; lon < 180; lon += 45) {
+      ctx.beginPath();
+      for (let lat = 0; lat <= 360; lat += 12) {
+        const rad = (lat / 180) * Math.PI;
+        const lonRad = (lon / 180) * Math.PI;
+        let p = {
+          x: Math.sin(rad) * Math.cos(lonRad) * radius,
+          y: Math.cos(rad) * radius,
+          z: Math.sin(rad) * Math.sin(lonRad) * radius,
+        };
+        p = rotateY(p, spinTime * 0.3 + yawOffset);
+        p = rotateX(p, 0.28 + pitchOffset);
+        const s = project3D(p, cx, cy, effFov, 4.1);
+        if (lat === 0) ctx.moveTo(s.x, s.y);
         else ctx.lineTo(s.x, s.y);
       }
       ctx.stroke();
@@ -403,20 +429,20 @@ export function createHologramRenderer(canvas, store) {
 
     orbits.forEach((orb, idx) => {
       const steps = 64;
-      const r = orb.radius + pulse * 0.08;
+      const r = orb.radius + pulse * 0.09;
       ctx.beginPath();
       for (let i = 0; i <= steps; i++) {
         const a = (i / steps) * Math.PI * 2;
         let p = { x: Math.cos(a) * r, y: 0, z: Math.sin(a) * r };
-        p = rotateX(p, orb.rx + time * 0.14 * (idx % 2 === 0 ? 1 : -1));
+        p = rotateX(p, orb.rx + spinTime * 0.14 * (idx % 2 === 0 ? 1 : -1));
         p = rotateZ(p, orb.rz);
-        p = rotateY(p, time * orb.speed + yawOffset);
+        p = rotateY(p, spinTime * orb.speed + yawOffset);
         p = rotateX(p, pitchOffset);
-        const s = project3D(p, cx, cy, fov, 4.1);
+        const s = project3D(p, cx, cy, effFov, 4.1);
         if (i === 0) ctx.moveTo(s.x, s.y);
         else ctx.lineTo(s.x, s.y);
       }
-      ctx.strokeStyle = rgba(idx === 0 ? palette.bright : palette.primary, 0.8 - idx * 0.14);
+      ctx.strokeStyle = rgba(idx === 0 ? palette.bright : palette.primary, 0.82 - idx * 0.14);
       ctx.lineWidth = orb.width;
       ctx.shadowColor = rgba(palette.primary, 0.8);
       ctx.shadowBlur = shadow(12);
@@ -424,19 +450,47 @@ export function createHologramRenderer(canvas, store) {
 
       // Orbiting energy nodes
       for (let n = 0; n < 2; n++) {
-        const a = time * (1.5 + idx * 0.3) + n * Math.PI;
+        const a = spinTime * (1.5 + idx * 0.3) + n * Math.PI;
         let p = { x: Math.cos(a) * r, y: 0, z: Math.sin(a) * r };
-        p = rotateX(p, orb.rx + time * 0.14 * (idx % 2 === 0 ? 1 : -1));
+        p = rotateX(p, orb.rx + spinTime * 0.14 * (idx % 2 === 0 ? 1 : -1));
         p = rotateZ(p, orb.rz);
-        p = rotateY(p, time * orb.speed + yawOffset);
+        p = rotateY(p, spinTime * orb.speed + yawOffset);
         p = rotateX(p, pitchOffset);
-        const s = project3D(p, cx, cy, fov, 4.1);
+        const s = project3D(p, cx, cy, effFov, 4.1);
         ctx.fillStyle = rgba(palette.bright, 0.95);
         ctx.beginPath();
         ctx.arc(s.x, s.y, 3.2, 0, Math.PI * 2);
         ctx.fill();
       }
     });
+
+    // Outer precision HUD caliper reticle (segmented corner arcs + fine ticks)
+    const caliperR = effFov * (0.315 + pulse * 0.018);
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(-spinTime * 0.11);
+    ctx.strokeStyle = rgba(palette.primary, 0.38 + pulse * 0.22);
+    ctx.lineWidth = 1.6;
+    ctx.shadowBlur = 0;
+    for (let q = 0; q < 4; q++) {
+      const start = q * (Math.PI / 2) + 0.24;
+      const end = (q + 1) * (Math.PI / 2) - 0.24;
+      ctx.beginPath();
+      ctx.arc(0, 0, caliperR, start, end);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = rgba(palette.bright, 0.28 + pulse * 0.2);
+    ctx.lineWidth = 1.0;
+    for (let i = 0; i < 48; i++) {
+      if (i % 12 === 0 || i % 12 === 11) continue;
+      const a = (i / 48) * Math.PI * 2;
+      const r0 = caliperR * (i % 3 === 0 ? 0.955 : 0.978);
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a) * r0, Math.sin(a) * r0);
+      ctx.lineTo(Math.cos(a) * (caliperR + 2), Math.sin(a) * (caliperR + 2));
+      ctx.stroke();
+    }
+    ctx.restore();
 
     ctx.restore();
   }
@@ -882,37 +936,137 @@ export function createHologramRenderer(canvas, store) {
     ctx.restore();
   }
 
-  function drawVoiceWaveRings(cx, cy, radiusBase, palette, level, alpha) {
-    if (alpha <= 0.02) return;
+  function drawBootIgnition(cx, cy, radiusBase, palette) {
+    if (!bootActive || bootProgress >= 1) return;
+    const p = bootProgress;
+    const ease = 1 - Math.pow(1 - p, 3);
     ctx.save();
-    ctx.globalAlpha = alpha;
-    for (let i = 0; i < 3; i++) {
-      const phase = (time * (0.95 + level * 0.65) + i * 0.333) % 1;
-      const r = radiusBase * (0.68 + phase * (0.85 + level * 0.45));
-      const a = (1 - phase) * (0.28 + level * 0.62);
-      ctx.strokeStyle = rgba(palette.bright, a);
-      ctx.lineWidth = 1.4 + level * 1.8;
-      ctx.shadowColor = rgba(palette.primary, 0.85);
-      ctx.shadowBlur = shadow(12);
+
+    // Expanding primary shockwave ring
+    const ringR = radiusBase * (0.2 + ease * 2.35);
+    ctx.strokeStyle = rgba(palette.bright, (1 - p) * 0.9);
+    ctx.lineWidth = (1 - p) * 4.5 + 1.0;
+    ctx.shadowColor = rgba(palette.primary, 0.9);
+    ctx.shadowBlur = shadow(18);
+    ctx.beginPath();
+    ctx.arc(cx, cy, ringR, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Secondary delayed echo shockwave
+    if (p > 0.14) {
+      const p2 = clamp((p - 0.14) / 0.86, 0, 1);
+      const ease2 = 1 - Math.pow(1 - p2, 3);
+      ctx.strokeStyle = rgba(palette.primary, (1 - p2) * 0.6);
+      ctx.lineWidth = (1 - p2) * 2.5 + 0.8;
       ctx.beginPath();
-      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.arc(cx, cy, radiusBase * (0.18 + ease2 * 1.9), 0, Math.PI * 2);
       ctx.stroke();
     }
 
-    // Equalizer radial ticks around the orb during live voice
-    const bars = 36;
-    const innerR = radiusBase * 0.78;
-    ctx.strokeStyle = rgba(palette.bright, 0.35 + level * 0.55);
-    ctx.lineWidth = 1.6;
+    // Brief central ignition flash
+    if (p < 0.42) {
+      const flash = Math.pow(1 - p / 0.42, 2);
+      const fGrad = ctx.createRadialGradient(cx, cy, 0, cx, cy, radiusBase * 1.5);
+      fGrad.addColorStop(0, `rgba(240, 255, 250, ${(flash * 0.95).toFixed(3)})`);
+      fGrad.addColorStop(0.35, rgba(palette.bright, flash * 0.55));
+      fGrad.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = fGrad;
+      ctx.shadowBlur = 0;
+      ctx.beginPath();
+      ctx.arc(cx, cy, radiusBase * 1.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.restore();
+  }
+
+  function drawVoiceWaveRings(cx, cy, radiusBase, palette, level, bands, activeStrength, alpha) {
+    if (alpha <= 0.02) return;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+
+    // 1. Expanding acoustic sonar shockwaves (prominent when speaking or listening)
+    if (activeStrength > 0.05) {
+      for (let i = 0; i < 3; i++) {
+        const phase = (time * (0.9 + level * 0.7) + i * 0.333) % 1;
+        const r = radiusBase * (0.68 + phase * (0.85 + level * 0.55));
+        const a = (1 - phase) * (0.24 + level * 0.58) * activeStrength;
+        ctx.strokeStyle = rgba(palette.bright, a);
+        ctx.lineWidth = 1.2 + level * 1.8;
+        ctx.shadowColor = rgba(palette.primary, 0.85);
+        ctx.shadowBlur = shadow(12);
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    }
+
+    // 2. Symmetrical 48-bar circular FFT acoustic spectrum halo
+    const bars = 48;
+    const baseR = radiusBase * (0.84 + level * 0.06);
+    ctx.lineCap = 'round';
+    ctx.lineWidth = activeStrength > 0.1 ? 2.4 : 1.4;
+    ctx.shadowColor = rgba(palette.primary, 0.85);
+    ctx.shadowBlur = shadow(activeStrength > 0.1 ? 10 : 4);
     for (let i = 0; i < bars; i++) {
-      const a = (i / bars) * Math.PI * 2 + time * 0.25;
-      const wave = 0.25 + 0.75 * Math.abs(Math.sin(time * 8 + i * 0.7) * Math.cos(time * 3.2 - i * 0.35));
-      const len = radiusBase * (0.04 + level * 0.22 * wave);
+      // Mirror spectrum symmetrically around vertical axis
+      const half = bars / 2;
+      const mirrorIdx = i < half ? i : bars - 1 - i;
+      const bandIdx = Math.min(bands.length - 1, Math.floor((mirrorIdx / half) * bands.length));
+      const bandVal = bands[bandIdx] || 0;
+      const idleBreath = 0.04 + 0.03 * Math.sin(time * 2.4 + i * 0.55);
+      const amp = activeStrength > 0.04
+        ? idleBreath + bandVal * (0.34 + level * 0.24) * activeStrength
+        : idleBreath;
+      const innerR = baseR - radiusBase * amp * 0.22;
+      const outerR = baseR + radiusBase * amp * 1.05;
+      const a = (i / bars) * Math.PI * 2 - Math.PI / 2 + time * 0.12;
+      const intensity = activeStrength > 0.04 ? 0.34 + bandVal * 0.62 : 0.22;
+      ctx.strokeStyle = rgba(bandVal > 0.45 ? palette.bright : palette.primary, intensity);
       ctx.beginPath();
       ctx.moveTo(cx + Math.cos(a) * innerR, cy + Math.sin(a) * innerR);
-      ctx.lineTo(cx + Math.cos(a) * (innerR + len), cy + Math.sin(a) * (innerR + len));
+      ctx.lineTo(cx + Math.cos(a) * outerR, cy + Math.sin(a) * outerR);
       ctx.stroke();
     }
+
+    // 3. Triple intertwined holographic voice waveform ribbons sweeping across the core
+    const ribbonSpan = radiusBase * 1.72;
+    const samples = 64;
+    const ribbons = [
+      { freq: 1.0, speed: 6.2, ampScale: 1.0, width: 2.2, alphaBoost: 0.92, bright: true, phase: 0 },
+      { freq: 1.45, speed: -4.8, ampScale: 0.68, width: 1.4, alphaBoost: 0.62, bright: false, phase: 1.7 },
+      { freq: 0.72, speed: 3.4, ampScale: 0.46, width: 1.0, alphaBoost: 0.42, bright: true, phase: 3.4 },
+    ];
+    ribbons.forEach((rb) => {
+      const baseAmp = radiusBase * (0.032 + activeStrength * (0.08 + level * 0.34)) * rb.ampScale;
+      ctx.strokeStyle = rgba(
+        rb.bright ? palette.bright : palette.primary,
+        clamp(0.16 + activeStrength * (rb.alphaBoost - 0.16) * (0.45 + level * 0.55), 0.1, 0.95),
+      );
+      ctx.lineWidth = rb.width;
+      ctx.shadowColor = rgba(palette.primary, 0.9);
+      ctx.shadowBlur = shadow(rb.bright ? 12 : 6);
+      ctx.beginPath();
+      for (let s = 0; s <= samples; s++) {
+        const tNorm = s / samples;
+        const u = tNorm * 2 - 1; // -1..1
+        const envelope = Math.exp(-u * u * 3.1);
+        const bandPos = Math.floor(Math.abs(u) * (bands.length - 1));
+        const bandAmp = 0.35 + (bands[bandPos] || 0) * 1.45;
+        const yWave =
+          (Math.sin(u * Math.PI * 3.8 * rb.freq + time * rb.speed + rb.phase) * 0.65 +
+            Math.sin(u * Math.PI * 7.2 * rb.freq - time * rb.speed * 0.65) * 0.35) *
+          baseAmp *
+          bandAmp *
+          envelope;
+        const px = cx + u * ribbonSpan;
+        const py = cy + yWave;
+        if (s === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.stroke();
+    });
+
     ctx.restore();
   }
 
@@ -926,13 +1080,27 @@ export function createHologramRenderer(canvas, store) {
 
     const st = store.getState();
     const isTransitioning =
+      bootActive ||
       Math.abs((st.theme === 'alert' ? 1 : 0) - alertMix) > 0.02 ||
       Math.abs((st.isListening && st.theme !== 'alert' ? 1 : 0) - callMix) > 0.02 ||
+      Math.abs((st.isSpeaking && st.theme !== 'alert' ? 1 : 0) - speakMix) > 0.02 ||
       Math.abs((st.mode === 'active' ? 1 : 0) - activeMix) > 0.02 ||
       Math.abs(1 - (sceneWeights[st.scene] || 0)) > 0.02;
     const isInteractive = isDragging || st.isListening || st.isSpeaking || isTransitioning;
-    const minFrameMs =
-      perfMode === 'high' ? 0 : perfMode === 'eco' ? 33 : isInteractive ? 0 : 33;
+    const isUnfocusedWithGestures =
+      typeof document !== 'undefined' &&
+      document.body?.classList.contains('is-gestures-active') &&
+      typeof document.hasFocus === 'function' &&
+      !document.hasFocus();
+    const minFrameMs = isUnfocusedWithGestures
+      ? 110
+      : perfMode === 'high'
+        ? 0
+        : perfMode === 'eco'
+          ? 33
+          : isInteractive
+            ? 0
+            : 33;
     if (minFrameMs > 0 && lastDrawTs && ts - lastDrawTs < minFrameMs) {
       rafId = requestAnimationFrame(frame);
       return;
@@ -946,13 +1114,30 @@ export function createHologramRenderer(canvas, store) {
 
     const targetAlert = st.theme === 'alert' ? 1 : 0;
     const targetCall = st.isListening && st.theme !== 'alert' ? 1 : 0;
+    const targetSpeak = st.isSpeaking && st.theme !== 'alert' ? 1 : 0;
     const targetActive = st.mode === 'active' ? 1 : 0;
 
     alertMix = lerp(alertMix, targetAlert, Math.min(1, dt * 4.5));
     callMix = lerp(callMix, targetCall, Math.min(1, dt * 5.2));
+    speakMix = lerp(speakMix, targetSpeak, Math.min(1, dt * 5.5));
     activeMix = lerp(activeMix, targetActive, Math.min(1, dt * 4.2));
     yawOffset = lerp(yawOffset, targetYaw, Math.min(1, dt * 5.0));
     pitchOffset = lerp(pitchOffset, targetPitch, Math.min(1, dt * 5.0));
+
+    if (bootActive) {
+      bootProgress = Math.min(1, bootProgress + dt / 1.75);
+      if (bootProgress >= 1) bootActive = false;
+    }
+    const bootEase = 1 - Math.pow(1 - bootProgress, 3);
+    const bootSpinBoost = (1 - bootEase) * 4.2;
+
+    // Exponentially smooth incoming 32-band FFT spectrum for liquid wave motion
+    const rawBands = st.audioBands;
+    const bandRate = Math.min(1, dt * 16);
+    for (let i = 0; i < smoothBands.length; i++) {
+      const target = rawBands && i < rawBands.length ? rawBands[i] : 0;
+      smoothBands[i] = lerp(smoothBands[i], target, bandRate);
+    }
 
     if (st.scene !== currentScene) {
       currentScene = st.scene;
@@ -1031,9 +1216,20 @@ export function createHologramRenderer(canvas, store) {
 
       drawProjectorBase(cx, baseY, padScale, palette, pulse, activeMix);
       drawAmbientParticles(cx, baseY, padScale, palette, activeMix);
-      const voiceRingAlpha = activeMix * Math.max(callMix, st.isSpeaking ? 0.72 : 0);
-      drawVoiceWaveRings(cx, activeCy, fov * 0.24, palette, clamp(st.audioLevel + (st.isListening ? 0.18 : 0), 0, 1), voiceRingAlpha);
-      drawOrbScene(cx, activeCy, fov, palette, pulse, activeMix * sceneWeights.orb);
+      drawBootIgnition(cx, activeCy, fov * 0.28, palette);
+      const voiceStrength = clamp(Math.max(callMix, speakMix), 0, 1);
+      const voiceLevel = clamp(st.audioLevel + (st.isListening ? 0.16 : 0), 0, 1);
+      drawVoiceWaveRings(
+        cx,
+        activeCy,
+        fov * 0.24,
+        palette,
+        voiceLevel,
+        smoothBands,
+        voiceStrength,
+        activeMix * Math.max(0.25, sceneWeights.orb, voiceStrength),
+      );
+      drawOrbScene(cx, activeCy, fov, palette, pulse, activeMix * sceneWeights.orb, bootEase, bootSpinBoost);
       drawRevenueScene(cx, activeCy, fov, palette, activeMix * sceneWeights.revenue);
       drawGlobeScene(cx, activeCy, fov, palette, activeMix * sceneWeights.globe);
       drawServersScene(cx, activeCy, fov, palette, pulse, activeMix * sceneWeights.servers);
@@ -1051,6 +1247,10 @@ export function createHologramRenderer(canvas, store) {
       lastTs = 0;
       lastDrawTs = 0;
       rafId = requestAnimationFrame(frame);
+    },
+    triggerBoot() {
+      bootProgress = 0;
+      bootActive = true;
     },
     setPerformanceMode(mode) {
       const next = ['eco', 'balanced', 'high'].includes(String(mode || '').toLowerCase())

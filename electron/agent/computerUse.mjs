@@ -2,11 +2,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile, spawn } from 'node:child_process';
+import { mapKeyToWinVk, runWinInput, sendWinMoveFast } from './winInputHelper.mjs';
 
 export const APP_ALIASES = {
   chrome: 'Google Chrome',
   'google chrome': 'Google Chrome',
   كروم: 'Google Chrome',
+  edge: 'Microsoft Edge',
+  'microsoft edge': 'Microsoft Edge',
+  ايدج: 'Microsoft Edge',
   safari: 'Safari',
   سفاري: 'Safari',
   vscode: 'Visual Studio Code',
@@ -19,10 +23,16 @@ export const APP_ALIASES = {
   حاسبة: 'Calculator',
   حاسبه: 'Calculator',
   notes: 'Notes',
+  notepad: 'Notepad',
+  المفكرة: 'Notepad',
+  نوتباد: 'Notepad',
   الملاحظات: 'Notes',
   ملاحظات: 'Notes',
   finder: 'Finder',
+  explorer: 'Explorer',
+  files: 'Explorer',
   فايندر: 'Finder',
+  الملفات: 'Explorer',
   terminal: 'Terminal',
   ترمينال: 'Terminal',
   settings: 'System Settings',
@@ -30,6 +40,8 @@ export const APP_ALIASES = {
   الإعدادات: 'System Settings',
   الاعدادات: 'System Settings',
   اعدادات: 'System Settings',
+  paint: 'Paint',
+  الرسام: 'Paint',
   whatsapp: 'WhatsApp',
   واتساب: 'WhatsApp',
   spotify: 'Spotify',
@@ -40,6 +52,29 @@ export const APP_ALIASES = {
   الرسائل: 'Messages',
   رسائل: 'Messages',
 };
+
+export const WINDOWS_APP_TARGETS = {
+  'Google Chrome': 'chrome',
+  'Microsoft Edge': 'msedge',
+  'Visual Studio Code': 'code',
+  Calculator: 'calc.exe',
+  Notepad: 'notepad.exe',
+  Notes: 'notepad.exe',
+  Finder: 'explorer.exe',
+  Explorer: 'explorer.exe',
+  Terminal: 'wt.exe',
+  'System Settings': 'ms-settings:',
+  Paint: 'mspaint.exe',
+  'Task Manager': 'taskmgr.exe',
+};
+
+export function resolveWindowsAppTarget(name) {
+  const canonical = resolveAppName(name);
+  if (!canonical) return '';
+  if (WINDOWS_APP_TARGETS[canonical]) return WINDOWS_APP_TARGETS[canonical];
+  if (WINDOWS_APP_TARGETS[name]) return WINDOWS_APP_TARGETS[name];
+  return canonical;
+}
 
 const RISKY_COMBOS = new Set([
   'cmd+q',
@@ -106,7 +141,51 @@ const KEY_CODE_MAP_MAC = {
 
 let cachedScreenSize = { value: null, at: 0 };
 const SCREEN_SIZE_TTL_MS = 30000;
+let displayOverride = null; // { width, height, scaleFactor }
 let jarvisPos = { x: 720, y: 450 };
+let lastObservedHash = '';
+
+export function resetLastObservedHash() {
+  lastObservedHash = '';
+}
+
+export function setDisplayMetrics(metrics) {
+  if (!metrics || !metrics.width || !metrics.height) return;
+  displayOverride = {
+    width: Math.max(1, Math.round(Number(metrics.width))),
+    height: Math.max(1, Math.round(Number(metrics.height))),
+    scaleFactor: Math.max(0.5, Number(metrics.scaleFactor) || 1),
+  };
+  cachedScreenSize = {
+    value: { width: displayOverride.width, height: displayOverride.height },
+    at: Date.now(),
+  };
+}
+
+export function getDisplayScaleFactor() {
+  return displayOverride?.scaleFactor || 1;
+}
+
+export function formatActionLabel(kind, targetDescription = '') {
+  const clean = String(targetDescription || '').trim().slice(0, 48);
+  const tagMap = {
+    move: 'HOVER',
+    click: 'CLICK',
+    doubleClick: '2× CLICK',
+    rightClick: 'RIGHT CLICK',
+    drag: 'DRAG',
+    scroll: 'SCROLL',
+    type: 'TYPE',
+    key: 'KEY',
+    open: 'OPEN',
+    focus: 'FOCUS',
+    wait: 'WAIT',
+    scan: 'SCAN',
+  };
+  const tag = tagMap[kind] || 'ACTION';
+  if (!clean) return `JARVIS · ${tag}`;
+  return { tag: `JARVIS · ${tag}`, text: clean };
+}
 
 export function getJarvisCursorPos() {
   return { ...jarvisPos };
@@ -282,6 +361,9 @@ export function classifyGuiRisk(toolName, args = {}, mode = 'confirm') {
 }
 
 export async function getScreenSize({ force = false } = {}) {
+  if (!force && displayOverride) {
+    return { width: displayOverride.width, height: displayOverride.height };
+  }
   const now = Date.now();
   if (!force && cachedScreenSize.value && now - cachedScreenSize.at < SCREEN_SIZE_TTL_MS) {
     return cachedScreenSize.value;
@@ -322,7 +404,7 @@ export async function getScreenSize({ force = false } = {}) {
   return size;
 }
 
-export async function captureScreen({ maxWidth = 1280, quality = 72 } = {}) {
+export async function captureScreen({ maxWidth = 960, quality = 62, drawGrid = true } = {}) {
   const size = await getScreenSize();
   const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   const tmpPng = path.join(os.tmpdir(), `jarvis-screen-${stamp}.png`);
@@ -354,32 +436,29 @@ export async function captureScreen({ maxWidth = 1280, quality = 72 } = {}) {
         width: size.width,
         height: size.height,
         bytes: buf.length,
+        hasGrid: false,
       };
     }
 
     if (process.platform === 'win32') {
-      const psScript = [
-        'Add-Type -AssemblyName System.Windows.Forms,System.Drawing;',
-        '$b=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds;',
-        '$bmp=New-Object System.Drawing.Bitmap $b.Width,$b.Height;',
-        '$g=[System.Drawing.Graphics]::FromImage($bmp);',
-        '$g.CopyFromScreen($b.Location,[System.Drawing.Point]::Empty,$b.Size);',
-        `$bmp.Save('${tmpJpg.replace(/'/g, "''")}',[System.Drawing.Imaging.ImageFormat]::Jpeg);`,
-        '$g.Dispose();$bmp.Dispose();',
-      ].join(' ');
-      const cap = await runExec('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript], { timeoutMs: 10000 });
-      if (!cap.ok || !fs.existsSync(tmpJpg)) {
-        return { ok: false, error: 'Failed to capture screen on Windows.', detail: cap.stderr || cap.error || '' };
+      const winCap = await runWinInput({ cmd: 'screenshot', maxWidth, quality, drawGrid: Boolean(drawGrid) }, 10000);
+      if (winCap.ok && winCap.base64) {
+        const buf = Buffer.from(winCap.base64, 'base64');
+        const scale = getDisplayScaleFactor();
+        const logicalW = displayOverride?.width || Math.round((winCap.physicalWidth || size.width) / scale);
+        const logicalH = displayOverride?.height || Math.round((winCap.physicalHeight || size.height) / scale);
+        return {
+          ok: true,
+          base64: winCap.base64,
+          mimeType: 'image/jpeg',
+          width: logicalW,
+          height: logicalH,
+          bytes: buf.length,
+          screenHash: winCap.screenHash || '',
+          hasGrid: Boolean(drawGrid),
+        };
       }
-      const buf = fs.readFileSync(tmpJpg);
-      return {
-        ok: true,
-        base64: buf.toString('base64'),
-        mimeType: 'image/jpeg',
-        width: size.width,
-        height: size.height,
-        bytes: buf.length,
-      };
+      return { ok: false, error: winCap.error || 'Failed to capture screen on Windows.' };
     }
 
     return { ok: false, error: `Screen capture is not implemented for ${process.platform}` };
@@ -395,6 +474,68 @@ export async function captureScreen({ maxWidth = 1280, quality = 72 } = {}) {
       // ignore
     }
   }
+}
+
+export async function observeDesktop({ maxWidth = 960, quality = 62, drawGrid = true } = {}) {
+  const startMs = Date.now();
+  if (process.platform === 'win32') {
+    const res = await runWinInput({ cmd: 'observe', maxWidth, quality, drawGrid: Boolean(drawGrid) }, 10000);
+    if (!res.ok || !res.base64) {
+      return { ok: false, error: res.error || 'Failed to observe desktop on Windows.' };
+    }
+    const scale = getDisplayScaleFactor();
+    const logicalW = displayOverride?.width || Math.round((res.physicalWidth || 1440) / scale);
+    const logicalH = displayOverride?.height || Math.round((res.physicalHeight || 900) / scale);
+    const hash = String(res.screenHash || '');
+    const screenChanged = !lastObservedHash || !hash || hash !== lastObservedHash;
+    if (hash) lastObservedHash = hash;
+
+    let activeWindow = null;
+    if (res.activeWindow) {
+      const r = res.activeWindow.rect || { x: 0, y: 0, width: logicalW, height: logicalH };
+      activeWindow = {
+        app: res.activeWindow.app || '',
+        title: res.activeWindow.title || '',
+        rect: {
+          x: Math.round(r.x / scale),
+          y: Math.round(r.y / scale),
+          width: Math.round(r.width / scale),
+          height: Math.round(r.height / scale),
+        },
+        centerX: Math.round((res.activeWindow.centerX ?? r.x + r.width / 2) / scale),
+        centerY: Math.round((res.activeWindow.centerY ?? r.y + r.height / 2) / scale),
+      };
+    }
+
+    return {
+      ok: true,
+      base64: res.base64,
+      mimeType: 'image/jpeg',
+      width: logicalW,
+      height: logicalH,
+      bytes: Math.floor((res.base64.length * 3) / 4),
+      hasGrid: Boolean(drawGrid),
+      screenHash: hash,
+      screenChanged,
+      activeWindow,
+      openWindows: Array.isArray(res.windows) ? res.windows : [],
+      captureMs: Date.now() - startMs,
+    };
+  }
+
+  const [cap, winRes, activeRes] = await Promise.all([
+    captureScreen({ maxWidth, quality, drawGrid }),
+    listOpenWindows(),
+    getActiveWindow().catch(() => null),
+  ]);
+  if (!cap.ok) return cap;
+  return {
+    ...cap,
+    screenChanged: true,
+    activeWindow: activeRes?.ok ? activeRes : null,
+    openWindows: winRes?.windows || [],
+    captureMs: Date.now() - startMs,
+  };
 }
 
 export function generateHumanPath(from, to, { seed } = {}) {
@@ -418,8 +559,8 @@ export function generateHumanPath(from, to, { seed } = {}) {
   };
 
   const clampVal = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
-  const durationSec = clampVal(0.16 + Math.sqrt(dist) * 0.012, 0.18, 0.56);
-  const steps = clampVal(Math.round(durationSec * 65), 12, 42);
+  const durationSec = clampVal(0.12 + Math.sqrt(dist) * 0.010, 0.14, 0.42);
+  const steps = clampVal(Math.round(durationSec * 65), 12, 34);
   const stepDelay = durationSec / steps;
 
   // Unit perpendicular vector for a gentle natural arc
@@ -525,15 +666,27 @@ function parseJxaJson(res, fallbackErr) {
   }
 }
 
-export async function mouseMove({ x, y, human = true, onCursorEvent = null } = {}) {
+export async function mouseMove({ x, y, human = true, targetDescription = '', onCursorEvent = null } = {}) {
   const px = Math.round(Number(x) || 0);
   const py = Math.round(Number(y) || 0);
 
   if (human !== false && typeof onCursorEvent === 'function') {
     const from = getJarvisCursorPos();
     const points = generateHumanPath(from, { x: px, y: py });
-    onCursorEvent({ type: 'glide', from, to: { x: px, y: py }, points, label: 'JARVIS · HOVERING' });
+    onCursorEvent({
+      type: 'glide',
+      from,
+      to: { x: px, y: py },
+      points,
+      label: 'JARVIS · HOVER',
+      text: targetDescription ? `Moving to ${targetDescription}` : 'Moving cursor…',
+    });
     await new Promise((r) => setTimeout(r, totalPathMs(points)));
+    jarvisPos = { x: px, y: py };
+    return { ok: true, virtualMouse: true, x: px, y: py };
+  }
+
+  if (process.platform === 'win32') {
     jarvisPos = { x: px, y: py };
     return { ok: true, virtualMouse: true, x: px, y: py };
   }
@@ -551,27 +704,68 @@ export async function mouseMove({ x, y, human = true, onCursorEvent = null } = {
   return { ok: false, error: `mouseMove is not implemented for ${process.platform}` };
 }
 
-export async function mouseClick({ x, y, button = 'left', doubleClick = false, human = true, onCursorEvent = null } = {}) {
+export async function mouseClick({
+  x,
+  y,
+  button = 'left',
+  doubleClick = false,
+  human = true,
+  restoreCursor = true,
+  targetDescription = '',
+  onCursorEvent = null,
+} = {}) {
   const px = Math.round(Number(x) || 0);
   const py = Math.round(Number(y) || 0);
   const isRight = String(button || 'left').toLowerCase() === 'right';
+  const scale = getDisplayScaleFactor();
+  const osX = Math.round(px * scale);
+  const osY = Math.round(py * scale);
 
-  if (process.platform === 'darwin' && human !== false && typeof onCursorEvent === 'function') {
+  if (human !== false && typeof onCursorEvent === 'function') {
     const from = getJarvisCursorPos();
     const points = generateHumanPath(from, { x: px, y: py });
-    const label = doubleClick ? 'JARVIS · 2× CLICK' : isRight ? 'JARVIS · RIGHT CLICK' : 'JARVIS · CLICKING';
+    const label = doubleClick ? 'JARVIS · 2× CLICK' : isRight ? 'JARVIS · RIGHT CLICK' : 'JARVIS · CLICK';
+    const actionVerb = doubleClick ? 'Double-clicking' : isRight ? 'Right-clicking' : 'Clicking';
+    const text = targetDescription ? `${actionVerb} "${targetDescription}"` : `${actionVerb} target`;
     onCursorEvent({
       type: 'glide',
       from,
       to: { x: px, y: py },
       points,
       label,
+      text,
       color: isRight ? '#f59e0b' : '#00ff88',
     });
     await new Promise((r) => setTimeout(r, totalPathMs(points)));
     jarvisPos = { x: px, y: py };
-    onCursorEvent({ type: 'click', x: px, y: py, button: isRight ? 'right' : 'left', doubleClick: Boolean(doubleClick) });
-    return await atomicClickRestore({ x: px, y: py, button, doubleClick });
+    onCursorEvent({
+      type: 'click',
+      x: px,
+      y: py,
+      button: isRight ? 'right' : 'left',
+      doubleClick: Boolean(doubleClick),
+      text,
+    });
+    if (process.platform === 'win32') {
+      const res = await runWinInput({ cmd: 'click', x: osX, y: osY, right: isRight, doubleClick: Boolean(doubleClick) });
+      return res.ok ? { ok: true, virtualMouse: true, x: px, y: py, button: isRight ? 'right' : 'left', doubleClick: Boolean(doubleClick) } : res;
+    }
+    if (process.platform === 'darwin') {
+      return await atomicClickRestore({ x: px, y: py, button, doubleClick });
+    }
+  }
+
+  if (process.platform === 'win32') {
+    jarvisPos = { x: px, y: py };
+    const res = await runWinInput({
+      cmd: 'click',
+      x: osX,
+      y: osY,
+      right: isRight,
+      doubleClick: Boolean(doubleClick),
+      restoreCursor: Boolean(restoreCursor),
+    });
+    return res.ok ? { ok: true, virtualMouse: true, x: px, y: py, button: isRight ? 'right' : 'left', doubleClick: Boolean(doubleClick) } : res;
   }
 
   if (process.platform === 'darwin') {
@@ -605,39 +799,80 @@ export async function mouseClick({ x, y, button = 'left', doubleClick = false, h
   return { ok: false, error: `mouseClick is not implemented for ${process.platform}` };
 }
 
-export async function mouseDrag({ fromX, fromY, toX, toY, human = true, onCursorEvent = null } = {}) {
+export async function mouseDrag({ fromX, fromY, toX, toY, human = true, targetDescription = '', onCursorEvent = null } = {}) {
   const x0 = Math.round(Number(fromX) || 0);
   const y0 = Math.round(Number(fromY) || 0);
   const x1 = Math.round(Number(toX) || 0);
   const y1 = Math.round(Number(toY) || 0);
+  const scale = getDisplayScaleFactor();
 
-  if (process.platform === 'darwin' && human !== false && typeof onCursorEvent === 'function') {
+  if (human !== false && typeof onCursorEvent === 'function') {
     const cur = getJarvisCursorPos();
     const leadPts = generateHumanPath(cur, { x: x0, y: y0 });
-    onCursorEvent({ type: 'glide', from: cur, to: { x: x0, y: y0 }, points: leadPts, label: 'JARVIS · GRABBING' });
+    onCursorEvent({
+      type: 'glide',
+      from: cur,
+      to: { x: x0, y: y0 },
+      points: leadPts,
+      label: 'JARVIS · GRAB',
+      text: targetDescription ? `Grabbing ${targetDescription}` : 'Moving to drag start…',
+    });
     await new Promise((r) => setTimeout(r, totalPathMs(leadPts)));
     const dragPts = generateHumanPath({ x: x0, y: y0 }, { x: x1, y: y1 });
-    onCursorEvent({ type: 'glide', from: { x: x0, y: y0 }, to: { x: x1, y: y1 }, points: dragPts, label: 'JARVIS · DRAGGING' });
+    onCursorEvent({
+      type: 'glide',
+      from: { x: x0, y: y0 },
+      to: { x: x1, y: y1 },
+      points: dragPts,
+      dragOrigin: { x: x0, y: y0 },
+      label: 'JARVIS · DRAG',
+      text: targetDescription ? `Dragging ${targetDescription}` : 'Dragging across screen…',
+      color: '#00e5ff',
+    });
     jarvisPos = { x: x1, y: y1 };
-    const jxa = [
-      buildJxaHumanMoveHelper(),
-      'const saved = getCursor();',
-      `const start = $.CGPointMake(${x0}, ${y0});`,
-      'postMove(start.x, start.y, false);',
-      'delay(0.025);',
-      'const down = $.CGEventCreateMouseEvent(null, $.kCGEventLeftMouseDown, start, $.kCGMouseButtonLeft);',
-      '$.CGEventPost($.kCGHIDEventTap, down);',
-      'delay(0.03);',
-      `const g2 = humanGlide(${x1}, ${y1}, true, true);`,
-      `const endPt = g2.ok ? $.CGPointMake(${x1}, ${y1}) : $.CGPointMake(getCursor().x, getCursor().y);`,
-      'delay(0.03);',
-      'const up = $.CGEventCreateMouseEvent(null, $.kCGEventLeftMouseUp, endPt, $.kCGMouseButtonLeft);',
-      '$.CGEventPost($.kCGHIDEventTap, up);',
-      'delay(0.015); postMove(saved.x, saved.y, false);',
-      `JSON.stringify(g2.ok ? { ok: true, virtualMouse: true, fromX: ${x0}, fromY: ${y0}, toX: ${x1}, toY: ${y1} } : g2);`,
-    ].join('\n');
-    const res = await runExec('osascript', ['-l', 'JavaScript', '-e', jxa]);
-    return parseJxaJson(res, 'Drag failed. Check macOS Accessibility permission.');
+    if (process.platform === 'win32') {
+      const res = await runWinInput({
+        cmd: 'drag',
+        fromX: Math.round(x0 * scale),
+        fromY: Math.round(y0 * scale),
+        toX: Math.round(x1 * scale),
+        toY: Math.round(y1 * scale),
+      });
+      return res.ok ? { ok: true, virtualMouse: true, fromX: x0, fromY: y0, toX: x1, toY: y1 } : res;
+    }
+    if (process.platform === 'darwin') {
+      const jxa = [
+        buildJxaHumanMoveHelper(),
+        'const saved = getCursor();',
+        `const start = $.CGPointMake(${x0}, ${y0});`,
+        'postMove(start.x, start.y, false);',
+        'delay(0.025);',
+        'const down = $.CGEventCreateMouseEvent(null, $.kCGEventLeftMouseDown, start, $.kCGMouseButtonLeft);',
+        '$.CGEventPost($.kCGHIDEventTap, down);',
+        'delay(0.03);',
+        `const g2 = humanGlide(${x1}, ${y1}, true, true);`,
+        `const endPt = g2.ok ? $.CGPointMake(${x1}, ${y1}) : $.CGPointMake(getCursor().x, getCursor().y);`,
+        'delay(0.03);',
+        'const up = $.CGEventCreateMouseEvent(null, $.kCGEventLeftMouseUp, endPt, $.kCGMouseButtonLeft);',
+        '$.CGEventPost($.kCGHIDEventTap, up);',
+        'delay(0.015); postMove(saved.x, saved.y, false);',
+        `JSON.stringify(g2.ok ? { ok: true, virtualMouse: true, fromX: ${x0}, fromY: ${y0}, toX: ${x1}, toY: ${y1} } : g2);`,
+      ].join('\n');
+      const res = await runExec('osascript', ['-l', 'JavaScript', '-e', jxa]);
+      return parseJxaJson(res, 'Drag failed. Check macOS Accessibility permission.');
+    }
+  }
+
+  if (process.platform === 'win32') {
+    jarvisPos = { x: x1, y: y1 };
+    const res = await runWinInput({
+      cmd: 'drag',
+      fromX: Math.round(x0 * scale),
+      fromY: Math.round(y0 * scale),
+      toX: Math.round(x1 * scale),
+      toY: Math.round(y1 * scale),
+    });
+    return res.ok ? { ok: true, virtualMouse: true, fromX: x0, fromY: y0, toX: x1, toY: y1 } : res;
   }
 
   if (process.platform === 'darwin') {
@@ -665,28 +900,144 @@ export async function mouseDrag({ fromX, fromY, toX, toY, human = true, onCursor
   return { ok: false, error: `mouseDrag is not implemented for ${process.platform}` };
 }
 
-export async function mouseScroll({ deltaY = -5, deltaX = 0, x = null, y = null, human = true, onCursorEvent = null } = {}) {
-  const dy = Math.round(Number(deltaY) || 0);
-  const dx = Math.round(Number(deltaX) || 0);
-
-  if (process.platform === 'darwin' && human !== false && typeof onCursorEvent === 'function') {
-    const hasPt = typeof x === 'number' && typeof y === 'number';
-    const tx = hasPt ? Math.round(x) : jarvisPos.x;
-    const ty = hasPt ? Math.round(y) : jarvisPos.y;
-    if (hasPt) {
-      const from = getJarvisCursorPos();
-      const points = generateHumanPath(from, { x: tx, y: ty });
-      onCursorEvent({ type: 'glide', from, to: { x: tx, y: ty }, points, label: 'JARVIS · SCROLLING' });
-      await new Promise((r) => setTimeout(r, totalPathMs(points)));
-      jarvisPos = { x: tx, y: ty };
-    }
-    const dir = dy < 0 ? 'down' : dy > 0 ? 'up' : dx < 0 ? 'right' : 'left';
-    onCursorEvent({ type: 'scroll', x: tx, y: ty, direction: dir });
-    return await atomicScrollRestore({ deltaY: dy, deltaX: dx, x: hasPt ? tx : null, y: hasPt ? ty : null });
+export async function getActiveWindow() {
+  const scale = getDisplayScaleFactor();
+  if (process.platform === 'win32') {
+    const res = await runWinInput({ cmd: 'getActiveWindow' }, 4000);
+    if (!res.ok) return { ok: false, error: res.error || 'No active window' };
+    const r = res.rect || { x: 0, y: 0, width: 1280, height: 720 };
+    return {
+      ok: true,
+      app: res.app || '',
+      title: res.title || '',
+      rect: {
+        x: Math.round(r.x / scale),
+        y: Math.round(r.y / scale),
+        width: Math.round(r.width / scale),
+        height: Math.round(r.height / scale),
+      },
+      centerX: Math.round((res.centerX ?? r.x + r.width / 2) / scale),
+      centerY: Math.round((res.centerY ?? r.y + r.height / 2) / scale),
+    };
   }
 
   if (process.platform === 'darwin') {
-    const hasPt = typeof x === 'number' && typeof y === 'number';
+    const script = [
+      'tell application "System Events"',
+      '  set p to first process whose frontmost is true',
+      '  set appName to name of p',
+      '  set wTitle to ""',
+      '  set posX to 100',
+      '  set posY to 100',
+      '  set szW to 1000',
+      '  set szH to 700',
+      '  if (count of windows of p) > 0 then',
+      '    set wTitle to name of window 1 of p',
+      '    set {posX, posY} to position of window 1 of p',
+      '    set {szW, szH} to size of window 1 of p',
+      '  end if',
+      '  return appName & "|||" & wTitle & "|||" & posX & "," & posY & "," & szW & "," & szH',
+      'end tell',
+    ].join('\n');
+    const res = await runExec('osascript', ['-e', script], { timeoutMs: 3500 });
+    if (res.ok && res.stdout) {
+      const [app = '', title = '', box = ''] = res.stdout.split('|||');
+      const [x = 0, y = 0, width = 1280, height = 720] = box.split(',').map((n) => Number(n) || 0);
+      return {
+        ok: true,
+        app: app.trim(),
+        title: title.trim(),
+        rect: { x, y, width, height },
+        centerX: Math.round(x + width / 2),
+        centerY: Math.round(y + height / 2),
+      };
+    }
+  }
+
+  return { ok: false, error: `getActiveWindow is not implemented for ${process.platform}` };
+}
+
+export async function mouseScroll({
+  deltaY = -5,
+  deltaX = 0,
+  x = null,
+  y = null,
+  human = true,
+  targetDescription = '',
+  onCursorEvent = null,
+} = {}) {
+  const dy = Math.round(Number(deltaY) || 0);
+  const dx = Math.round(Number(deltaX) || 0);
+  const scale = getDisplayScaleFactor();
+  let hasPt = typeof x === 'number' && typeof y === 'number';
+  let tx = hasPt ? Math.round(x) : jarvisPos.x;
+  let ty = hasPt ? Math.round(y) : jarvisPos.y;
+  let targetApp = '';
+  let targetTitle = '';
+  const dir = dy < 0 ? 'down' : dy > 0 ? 'up' : dx < 0 ? 'right' : 'left';
+
+  // Auto-target the center of the active foreground page/window so wheel events
+  // scroll the actual page content rather than wherever the user's physical mouse sits.
+  if (!hasPt) {
+    const active = await getActiveWindow().catch(() => null);
+    if (active?.ok && typeof active.centerX === 'number' && typeof active.centerY === 'number') {
+      tx = active.centerX;
+      ty = active.centerY;
+      hasPt = true;
+      targetApp = active.app || '';
+      targetTitle = active.title || '';
+    }
+  }
+
+  const scrollText =
+    targetDescription ||
+    (targetApp ? `Scrolling ${targetApp} ${dir}…` : `Scrolling page ${dir}…`);
+
+  if (human !== false && typeof onCursorEvent === 'function') {
+    if (hasPt) {
+      const from = getJarvisCursorPos();
+      const points = generateHumanPath(from, { x: tx, y: ty });
+      onCursorEvent({
+        type: 'glide',
+        from,
+        to: { x: tx, y: ty },
+        points,
+        label: 'JARVIS · SCROLL',
+        text: scrollText,
+      });
+      await new Promise((r) => setTimeout(r, totalPathMs(points)));
+      jarvisPos = { x: tx, y: ty };
+    }
+    onCursorEvent({
+      type: 'scroll',
+      x: tx,
+      y: ty,
+      direction: dir,
+      text: scrollText,
+    });
+  }
+
+  if (process.platform === 'win32') {
+    if (hasPt) jarvisPos = { x: tx, y: ty };
+    const res = await runWinInput({
+      cmd: 'scroll',
+      deltaY: dy,
+      deltaX: dx,
+      hasPoint: hasPt,
+      x: hasPt ? Math.round(tx * scale) : 0,
+      y: hasPt ? Math.round(ty * scale) : 0,
+    });
+    return res.ok
+      ? { ok: true, virtualMouse: true, deltaY: dy, deltaX: dx, x: tx, y: ty, targetApp, targetTitle }
+      : res;
+  }
+
+  if (process.platform === 'darwin' && human !== false && typeof onCursorEvent === 'function') {
+    const res = await atomicScrollRestore({ deltaY: dy, deltaX: dx, x: hasPt ? tx : null, y: hasPt ? ty : null });
+    return res.ok ? { ...res, x: tx, y: ty, targetApp, targetTitle } : res;
+  }
+
+  if (process.platform === 'darwin') {
     const moveCode = hasPt
       ? `const g = humanGlide(${Math.round(x)}, ${Math.round(y)}, false, ${human !== false}); if (!g.ok) { JSON.stringify(g); } else {`
       : '';
@@ -723,9 +1074,24 @@ export async function mouseScroll({ deltaY = -5, deltaX = 0, x = null, y = null,
   return { ok: false, error: `mouseScroll is not implemented for ${process.platform}` };
 }
 
-export async function typeText({ text, pressEnter = false } = {}) {
+export async function typeText({ text, pressEnter = false, sensitive = false, onCursorEvent = null } = {}) {
   const value = String(text ?? '');
   if (!value) return { ok: false, error: 'Empty text' };
+
+  if (typeof onCursorEvent === 'function') {
+    onCursorEvent({
+      type: 'type',
+      text: value,
+      masked: Boolean(sensitive),
+      x: jarvisPos.x,
+      y: jarvisPos.y,
+    });
+  }
+
+  if (process.platform === 'win32') {
+    const res = await runWinInput({ cmd: 'type', text: value, pressEnter: Boolean(pressEnter) });
+    return res.ok ? { ok: true, length: value.length, pressEnter: Boolean(pressEnter) } : res;
+  }
 
   if (process.platform === 'darwin') {
     const prevClipRes = await runExec('pbpaste', [], { timeoutMs: 2000 });
@@ -758,13 +1124,28 @@ export async function typeText({ text, pressEnter = false } = {}) {
   return { ok: false, error: `typeText is not implemented for ${process.platform}` };
 }
 
-export async function pressKey({ key, modifiers = [] } = {}) {
+export async function pressKey({ key, modifiers = [], onCursorEvent = null } = {}) {
   const rawKey = String(key || '').trim();
   if (!rawKey) return { ok: false, error: 'Missing key' };
 
+  const modsList = Array.isArray(modifiers) ? modifiers : [];
+  const sig = [...modsList.map((m) => String(m).toUpperCase()), rawKey.toUpperCase()].join(' + ');
+  if (typeof onCursorEvent === 'function') {
+    onCursorEvent({ type: 'key', shortcut: sig, x: jarvisPos.x, y: jarvisPos.y });
+  }
+
+  if (process.platform === 'win32') {
+    const mapped = mapKeyToWinVk(rawKey, modsList);
+    if (!mapped.vk && !mapped.charCode) {
+      return { ok: false, error: `Unsupported key: ${rawKey}` };
+    }
+    const res = await runWinInput({ cmd: 'pressKey', ...mapped });
+    return res.ok ? { ok: true, key: rawKey, modifiers: modsList } : res;
+  }
+
   if (process.platform === 'darwin') {
     const lowerKey = rawKey.toLowerCase();
-    const mappedMods = [...new Set((Array.isArray(modifiers) ? modifiers : []).map((m) => MOD_MAP_APPLESCRIPT[String(m || '').toLowerCase().trim()]).filter(Boolean))];
+    const mappedMods = [...new Set(modsList.map((m) => MOD_MAP_APPLESCRIPT[String(m || '').toLowerCase().trim()]).filter(Boolean))];
     const usingClause = mappedMods.length ? ` using {${mappedMods.join(', ')}}` : '';
     const keyCode = KEY_CODE_MAP_MAC[lowerKey];
     let actionLine;
@@ -777,16 +1158,25 @@ export async function pressKey({ key, modifiers = [] } = {}) {
     const script = `tell application "System Events" to ${actionLine}`;
     const res = await runExec('osascript', ['-e', script], { timeoutMs: 5000 });
     return res.ok
-      ? { ok: true, key: rawKey, modifiers: Array.isArray(modifiers) ? modifiers : [] }
+      ? { ok: true, key: rawKey, modifiers: modsList }
       : { ok: false, error: res.stderr || 'Key press failed. Check macOS Accessibility permission.' };
   }
 
   return { ok: false, error: `pressKey is not implemented for ${process.platform}` };
 }
 
-export async function openApp(appName) {
+export async function openApp(appName, { onCursorEvent = null } = {}) {
   const resolved = resolveAppName(appName);
   if (!resolved) return { ok: false, error: 'Missing app name' };
+
+  if (typeof onCursorEvent === 'function') {
+    onCursorEvent({
+      type: 'status',
+      label: 'JARVIS · LAUNCH',
+      text: `Opening ${resolved}…`,
+      color: '#00e5ff',
+    });
+  }
 
   if (process.platform === 'darwin') {
     const res = await runExec('open', ['-a', resolved], { timeoutMs: 6000 });
@@ -798,19 +1188,77 @@ export async function openApp(appName) {
   }
 
   if (process.platform === 'win32') {
-    const child = spawn('cmd.exe', ['/d', '/s', '/c', 'start', '', resolved], {
+    const target = resolveWindowsAppTarget(resolved);
+    const child = spawn('cmd.exe', ['/d', '/s', '/c', 'start', '', target], {
       detached: true,
       stdio: 'ignore',
       windowsHide: true,
     });
     child.unref();
-    return { ok: true, app: resolved };
+    await new Promise((r) => setTimeout(r, 420));
+    return { ok: true, app: resolved, target };
   }
 
   return { ok: false, error: `openApp is not implemented for ${process.platform}` };
 }
 
+export async function focusWindow(query, { onCursorEvent = null } = {}) {
+  const q = String(query || '').trim();
+  if (!q) return { ok: false, error: 'Missing window or app name' };
+  const resolved = resolveAppName(q);
+
+  if (typeof onCursorEvent === 'function') {
+    onCursorEvent({
+      type: 'status',
+      label: 'JARVIS · FOCUS',
+      text: `Focusing ${resolved}…`,
+      color: '#00e5ff',
+    });
+  }
+
+  if (process.platform === 'win32') {
+    const res = await runWinInput({ cmd: 'focusWindow', query: resolved });
+    if (!res.ok && resolved !== q) {
+      const fallback = await runWinInput({ cmd: 'focusWindow', query: q });
+      if (fallback.ok) return fallback;
+    }
+    return res;
+  }
+
+  if (process.platform === 'darwin') {
+    const safeName = resolved.replace(/"/g, '\\"');
+    const script = [
+      'tell application "System Events"',
+      `  set matches to every process whose visible is true and (name contains "${safeName}" or name is "${safeName}")`,
+      '  if (count of matches) > 0 then',
+      '    set frontmost of item 1 of matches to true',
+      '    return name of item 1 of matches',
+      '  end if',
+      'end tell',
+      'return ""',
+    ].join('\n');
+    const res = await runExec('osascript', ['-e', script], { timeoutMs: 4000 });
+    if (res.ok && res.stdout) {
+      return { ok: true, matched: true, app: res.stdout.trim() };
+    }
+    const openRes = await runExec('open', ['-a', resolved], { timeoutMs: 5000 });
+    return openRes.ok
+      ? { ok: true, matched: true, app: resolved }
+      : { ok: false, error: `No open window matched: ${resolved}` };
+  }
+
+  return { ok: false, error: `focusWindow is not implemented for ${process.platform}` };
+}
+
 export async function listOpenWindows() {
+  if (process.platform === 'win32') {
+    const res = await runWinInput({ cmd: 'listWindows' }, 6000);
+    if (!res.ok) {
+      return { ok: false, windows: [], error: res.error || 'Could not list windows on Windows.' };
+    }
+    return { ok: true, windows: Array.isArray(res.windows) ? res.windows.slice(0, 20) : [] };
+  }
+
   if (process.platform === 'darwin') {
     const script = [
       'tell application "System Events"',
@@ -847,6 +1295,14 @@ export async function listOpenWindows() {
 
 export async function setSystemVolume(action) {
   const act = String(action || '').toLowerCase().trim();
+  if (process.platform === 'win32') {
+    if (!['up', 'down', 'mute', 'unmute'].includes(act)) {
+      return { ok: false, error: `Unknown volume action: ${action}` };
+    }
+    const res = await runWinInput({ cmd: 'volume', action: act === 'unmute' ? 'mute' : act });
+    return res.ok ? { ok: true, action: act } : res;
+  }
+
   if (process.platform !== 'darwin') {
     return { ok: false, error: `setSystemVolume is not implemented for ${process.platform}` };
   }
@@ -866,4 +1322,183 @@ export async function setSystemVolume(action) {
 
   const res = await runExec('osascript', ['-e', script], { timeoutMs: 4000 });
   return res.ok ? { ok: true, action: act } : { ok: false, error: res.stderr || 'Volume change failed' };
+}
+
+// --- Real-time Window Management for Camera Air-Gestures ---
+
+export async function grabActiveWindow() {
+  const scale = getDisplayScaleFactor();
+  if (process.platform === 'win32') {
+    const res = await runWinInput({ cmd: 'grabWindow' }, 4000);
+    if (!res.ok) return { ok: false, error: res.error || 'No movable window found' };
+    const r = res.rect || { x: 100, y: 100, width: 900, height: 650 };
+    const wa = res.workArea || { x: 0, y: 0, width: 1440, height: 860 };
+    return {
+      ok: true,
+      hwnd: String(res.hwnd || ''),
+      app: res.app || '',
+      title: res.title || '',
+      wasMaximized: Boolean(res.wasMaximized),
+      rect: {
+        x: Math.round(r.x / scale),
+        y: Math.round(r.y / scale),
+        width: Math.round(r.width / scale),
+        height: Math.round(r.height / scale),
+      },
+      workArea: {
+        x: Math.round(wa.x / scale),
+        y: Math.round(wa.y / scale),
+        width: Math.round(wa.width / scale),
+        height: Math.round(wa.height / scale),
+      },
+    };
+  }
+
+  if (process.platform === 'darwin') {
+    const aw = await getActiveWindow();
+    if (!aw.ok) return aw;
+    const screenSize = await getScreenSize();
+    return {
+      ok: true,
+      hwnd: aw.app,
+      app: aw.app,
+      title: aw.title,
+      rect: aw.rect,
+      workArea: { x: 0, y: 25, width: screenSize.width, height: screenSize.height - 25 },
+    };
+  }
+
+  return { ok: false, error: `grabActiveWindow is not implemented for ${process.platform}` };
+}
+
+export async function moveWindowTo({ hwnd, x, y, width = 0, height = 0 } = {}) {
+  const scale = getDisplayScaleFactor();
+  const lx = Math.round(Number(x) || 0);
+  const ly = Math.round(Number(y) || 0);
+  const lw = Math.round(Number(width) || 0);
+  const lh = Math.round(Number(height) || 0);
+
+  if (process.platform === 'win32') {
+    if (!hwnd) return { ok: false, error: 'Missing window handle' };
+    return await runWinInput(
+      {
+        cmd: 'moveWindow',
+        hwnd: String(hwnd),
+        x: Math.round(lx * scale),
+        y: Math.round(ly * scale),
+        width: lw > 0 ? Math.round(lw * scale) : 0,
+        height: lh > 0 ? Math.round(lh * scale) : 0,
+      },
+      2000,
+    );
+  }
+
+  if (process.platform === 'darwin') {
+    const safeApp = String(hwnd || '').replace(/"/g, '\\"');
+    const targetClause = safeApp
+      ? `process "${safeApp}"`
+      : 'first process whose frontmost is true';
+    const sizeLine = lw > 0 && lh > 0 ? `set size of window 1 of p to {${lw}, ${lh}}` : '';
+    const script = [
+      'tell application "System Events"',
+      `  set p to ${targetClause}`,
+      '  if (count of windows of p) > 0 then',
+      `    set position of window 1 of p to {${lx}, ${ly}}`,
+      sizeLine,
+      '  end if',
+      'end tell',
+    ]
+      .filter(Boolean)
+      .join('\n');
+    const res = await runExec('osascript', ['-e', script], { timeoutMs: 2500 });
+    return res.ok ? { ok: true } : { ok: false, error: res.stderr || 'Move failed' };
+  }
+
+  return { ok: false, error: `moveWindowTo is not implemented for ${process.platform}` };
+}
+
+export function moveWindowFast({ hwnd, x, y, width = 0, height = 0 } = {}) {
+  if (!hwnd) return false;
+  const scale = getDisplayScaleFactor();
+  const lx = Math.round(Number(x) || 0);
+  const ly = Math.round(Number(y) || 0);
+  const lw = Math.round(Number(width) || 0);
+  const lh = Math.round(Number(height) || 0);
+
+  if (process.platform === 'win32') {
+    return sendWinMoveFast(
+      String(hwnd),
+      Math.round(lx * scale),
+      Math.round(ly * scale),
+      lw > 0 ? Math.round(lw * scale) : 0,
+      lh > 0 ? Math.round(lh * scale) : 0,
+    );
+  }
+  moveWindowTo({ hwnd, x: lx, y: ly, width: lw, height: lh }).catch(() => {});
+  return true;
+}
+
+export async function performWindowAction(action, { hwnd = '' } = {}) {
+  const act = String(action || '').toLowerCase().trim();
+  const scale = getDisplayScaleFactor();
+
+  if (process.platform === 'win32') {
+    const res = await runWinInput({ cmd: 'windowAction', action: act, hwnd: hwnd ? String(hwnd) : '' }, 4000);
+    if (!res.ok) return { ok: false, action: act, error: res.error || 'Window action failed' };
+    const r = res.rect;
+    return {
+      ok: true,
+      action: act,
+      app: res.app || '',
+      title: res.title || '',
+      windows: Array.isArray(res.windows) ? res.windows : undefined,
+      activeIndex: typeof res.activeIndex === 'number' ? res.activeIndex : undefined,
+      rect: r
+        ? {
+            x: Math.round(r.x / scale),
+            y: Math.round(r.y / scale),
+            width: Math.round(r.width / scale),
+            height: Math.round(r.height / scale),
+          }
+        : null,
+    };
+  }
+
+  if (process.platform === 'darwin') {
+    if (act === 'close') return await pressKey({ key: 'w', modifiers: ['cmd'] });
+    if (act === 'minimize') return await pressKey({ key: 'm', modifiers: ['cmd'] });
+    if (act === 'maximize') return await pressKey({ key: 'f', modifiers: ['cmd', 'ctrl'] });
+    if (act === 'restore_last') return await pressKey({ key: 'tab', modifiers: ['cmd'] });
+    if (act === 'next_window' || act === 'prev_window') {
+      const mods = act === 'next_window' ? ['cmd'] : ['cmd', 'shift'];
+      const r = await pressKey({ key: 'tab', modifiers: mods });
+      const winList = await listOpenWindows().catch(() => ({ windows: [] }));
+      const aw = await getActiveWindow().catch(() => null);
+      return {
+        ...r,
+        action: act,
+        app: aw?.app || '',
+        title: aw?.title || '',
+        windows: Array.isArray(winList?.windows) ? winList.windows.slice(0, 10) : [],
+        activeIndex: 0,
+      };
+    }
+    if (act === 'task_view') return await pressKey({ key: 'up', modifiers: ['ctrl'] });
+    if (act === 'desktop_left') return await pressKey({ key: 'left', modifiers: ['ctrl'] });
+    if (act === 'desktop_right') return await pressKey({ key: 'right', modifiers: ['ctrl'] });
+    if (act === 'snap_left' || act === 'snap_right') {
+      const sz = await getScreenSize();
+      const half = Math.round(sz.width / 2);
+      return await moveWindowTo({
+        hwnd,
+        x: act === 'snap_left' ? 0 : half,
+        y: 25,
+        width: half,
+        height: sz.height - 25,
+      });
+    }
+    return { ok: false, error: `Unsupported macOS window action: ${act}` };
+  }
+
+  return { ok: false, error: `performWindowAction is not implemented for ${process.platform}` };
 }

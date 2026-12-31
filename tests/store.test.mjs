@@ -69,3 +69,23 @@ test('addLog caps ring buffer at 40 entries', () => {
   assert.equal(logs.length, 40);
   assert.equal(logs.at(-1).message, 'entry 59');
 });
+
+test('setAudioBands clamps 32-band spectrum without notifying subscribers and resets on idle', () => {
+  const store = createJarvisStore();
+  let notifies = 0;
+  store.subscribe(() => { notifies += 1; });
+
+  assert.equal(store.getState().audioBands.length, 32);
+  store.setAudioBands([-0.5, 0.25, 1.8, NaN]);
+  assert.equal(notifies, 0);
+  assert.equal(store.getState().audioBands[0], 0);
+  assert.equal(store.getState().audioBands[1], 0.25);
+  assert.equal(store.getState().audioBands[2], 1);
+  assert.equal(store.getState().audioBands[3], 0);
+
+  store.setSpeaking(true);
+  store.setAudioBands([0.7, 0.6]);
+  store.setSpeaking(false);
+  assert.equal(store.getState().audioBands[0], 0);
+  assert.equal(store.getState().audioBands[1], 0);
+});

@@ -8,8 +8,8 @@ import { runCommand, rewriteNpmForPowerShell, getDefaultShell } from './terminal
 import { detectDevEnvironment } from './envDetect.mjs';
 import { isSecretFile } from './workspace.mjs';
 import {
-  captureScreen,
   classifyGuiRisk,
+  focusWindow,
   getScreenSize,
   listOpenWindows,
   mouseClick,
@@ -17,14 +17,38 @@ import {
   mouseMove,
   mouseScroll,
   normalizedToLogical,
+  observeDesktop,
   openApp,
   pressKey,
   resolveAppName,
   typeText,
 } from './computerUse.mjs';
+import { COMPUTER_SKILLS, listComputerSkills, runComputerSkill } from './computerSkills.mjs';
 import { controlTv, discoverNetworkTvs } from './tvControl.mjs';
 
-class VisionFunctionTool extends FunctionTool {
+export function pruneOlderScreenshots(contents) {
+  if (!Array.isArray(contents)) return 0;
+  let pruned = 0;
+  for (let i = 0; i < contents.length; i++) {
+    const msg = contents[i];
+    if (!msg || !Array.isArray(msg.parts)) continue;
+    let changed = false;
+    const nextParts = msg.parts.map((part) => {
+      if (part?.inlineData?.mimeType && /^image\//i.test(part.inlineData.mimeType)) {
+        pruned += 1;
+        changed = true;
+        return { text: '[earlier screenshot omitted to keep planning fast]' };
+      }
+      return part;
+    });
+    if (changed) {
+      msg.parts = nextParts;
+    }
+  }
+  return pruned;
+}
+
+export class VisionFunctionTool extends FunctionTool {
   constructor(options) {
     super(options);
     this.pendingImage = options.pendingImage;
@@ -34,11 +58,23 @@ class VisionFunctionTool extends FunctionTool {
     await super.processLlmRequest(req);
     const img = this.pendingImage?.get?.();
     if (img && img.base64 && req?.llmRequest?.contents) {
+      // Strip stale older screenshots so token count and latency stay constant across steps
+      pruneOlderScreenshots(req.llmRequest.contents);
+      const gridNote = img.hasGrid
+        ? ' A subtle 0..1000 coordinate grid (ticks at 100..900) is overlaid on this image to help you pick exact click targets.'
+        : '';
+      const winNote = img.activeWindow?.app
+        ? ` Active window: "${img.activeWindow.app}" — "${img.activeWindow.title || ''}".`
+        : '';
+      const changeNote =
+        img.screenChanged === false
+          ? ' WARNING: The screen looks unchanged since the previous screenshot — adjust your coordinates, scroll target, or focus before retrying.'
+          : '';
       req.llmRequest.contents.push({
         role: 'user',
         parts: [
           {
-            text: `Live screenshot of the user's screen (${img.width}x${img.height} logical pixels). Use 0..1000 normalized coordinates for any GUI clicks or drags.`,
+            text: `Live screenshot (${img.width}x${img.height} logical px).${gridNote}${winNote}${changeNote}`,
           },
           {
             inlineData: {
@@ -319,7 +355,7 @@ export function createDevTools({
   prepareForGuiAction = async () => {},
   getScreenshotCount = () => 0,
   incScreenshotCount = () => 1,
-  maxScreenshotsPerTurn = 4,
+  maxScreenshotsPerTurn = 8,
 } = {}) {
   const resolveTarget = (p, opts) => {
     const raw = String(p || '').trim();
@@ -780,60 +816,78 @@ export function createDevTools({
       return policy.level === 'approve';
     };
 
+    const performLiveObservation = async ({ scanLabel = 'Inspecting screen…' } = {}) => {
+      if (getScreenshotCount() >= maxScreenshotsPerTurn) {
+        return {
+          ok: false,
+          status: 'limit',
+          error: `Screenshot limit reached for this turn (${maxScreenshotsPerTurn}). Stop taking screenshots and summarize what you found or ask the user.`,
+        };
+      }
+      incScreenshotCount();
+      await prepareForGuiAction();
+      setOverlayVisible(false);
+      let obs;
+      try {
+        await new Promise((r) => setTimeout(r, 12));
+        obs = await observeDesktop();
+      } finally {
+        setOverlayVisible(true);
+      }
+      if (!obs.ok) {
+        return { ok: false, status: 'error', error: obs.error, detail: obs.detail };
+      }
+      if (typeof onCursorEvent === 'function') {
+        onCursorEvent({ type: 'scan', text: scanLabel });
+      }
+      latestImage = {
+        base64: obs.base64,
+        mimeType: obs.mimeType,
+        width: obs.width,
+        height: obs.height,
+        hasGrid: Boolean(obs.hasGrid),
+        screenChanged: obs.screenChanged,
+        activeWindow: obs.activeWindow || null,
+      };
+      onScreenshot({
+        dataUrl: `data:${obs.mimeType};base64,${obs.base64}`,
+        width: obs.width,
+        height: obs.height,
+      });
+      auditLog({
+        tool: 'observe_screen',
+        bytes: obs.bytes,
+        width: obs.width,
+        height: obs.height,
+        captureMs: obs.captureMs,
+        screenChanged: obs.screenChanged,
+      });
+      return {
+        ok: true,
+        screenWidth: obs.width,
+        screenHeight: obs.height,
+        captureMs: obs.captureMs,
+        hasGrid: Boolean(obs.hasGrid),
+        screenChanged: obs.screenChanged,
+        activeWindow: obs.activeWindow
+          ? { app: obs.activeWindow.app, title: obs.activeWindow.title }
+          : null,
+        coordinateSystem: '0..1000 normalized (0,0 top-left, 1000,1000 bottom-right)',
+        openWindows: obs.openWindows || [],
+      };
+    };
+
     const observeScreenTool = new VisionFunctionTool({
       name: 'observe_screen',
       description:
-        'Captures a live screenshot of the user screen (attached visually for you on the next step) and lists open windows. Use 0..1000 normalized coordinates for any follow-up GUI clicks.',
+        'Captures a fast grid-annotated live screenshot of the screen (attached visually for the next step), identifies the active window, detects whether the screen changed, and lists open windows.',
       parameters: z.object({}),
       pendingImage,
       execute: async () => {
-        const mode = getComputerUseMode();
-        if (mode === 'off') {
+        if (getComputerUseMode() === 'off') {
           return { status: 'blocked', error: 'Computer Use is turned off. Switch to Safe or Drive Mode in Settings.' };
         }
-        if (getScreenshotCount() >= maxScreenshotsPerTurn) {
-          return {
-            ok: false,
-            status: 'limit',
-            error: `Screenshot limit reached for this turn (${maxScreenshotsPerTurn}). Stop taking screenshots and summarize what you found or ask the user.`,
-          };
-        }
-        incScreenshotCount();
-        await prepareForGuiAction();
-        setOverlayVisible(false);
-        let cap;
-        let winRes;
-        try {
-          await new Promise((r) => setTimeout(r, 40));
-          [cap, winRes] = await Promise.all([captureScreen(), listOpenWindows()]);
-        } finally {
-          setOverlayVisible(true);
-        }
-        if (!cap.ok) {
-          return { status: 'error', error: cap.error, detail: cap.detail };
-        }
-        if (typeof onCursorEvent === 'function') {
-          onCursorEvent({ type: 'scan' });
-        }
-        latestImage = {
-          base64: cap.base64,
-          mimeType: cap.mimeType,
-          width: cap.width,
-          height: cap.height,
-        };
-        onScreenshot({
-          dataUrl: `data:${cap.mimeType};base64,${cap.base64}`,
-          width: cap.width,
-          height: cap.height,
-        });
-        auditLog({ tool: 'observe_screen', bytes: cap.bytes, width: cap.width, height: cap.height });
-        return {
-          ok: true,
-          screenWidth: cap.width,
-          screenHeight: cap.height,
-          coordinateSystem: '0..1000 normalized (0,0 top-left, 1000,1000 bottom-right)',
-          openWindows: winRes.windows || [],
-        };
+        return await performLiveObservation({ scanLabel: 'Inspecting screen…' });
       },
     });
 
@@ -851,11 +905,11 @@ export function createDevTools({
 
     const computerMoveTool = new FunctionTool({
       name: 'computer_move',
-      description: 'Smoothly glides the mouse cursor like a human hand to normalized screen coordinates (0..1000) to hover over menus or elements.',
+      description: 'Smoothly glides Jarvis independent animated virtual mouse like a human hand to normalized screen coordinates (0..1000) with animated action text.',
       parameters: z.object({
         x: z.number().min(0).max(1000),
         y: z.number().min(0).max(1000),
-        targetDescription: z.string().optional(),
+        targetDescription: z.string().optional().describe('Short label shown in animated text next to Jarvis cursor (e.g. "Search box").'),
       }),
       requireConfirmation: requireGuiApproval('computer_move'),
       execute: async ({ x, y, targetDescription }) => {
@@ -865,7 +919,7 @@ export function createDevTools({
         await prepareForGuiAction();
         const size = await getScreenSize();
         const pt = normalizedToLogical(x, y, size);
-        const res = await mouseMove({ x: pt.x, y: pt.y, human: getHumanMouse(), onCursorEvent });
+        const res = await mouseMove({ x: pt.x, y: pt.y, human: getHumanMouse(), targetDescription, onCursorEvent });
         auditLog({ tool: 'computer_move', x, y, px: pt.x, py: pt.y, targetDescription, ok: res.ok });
         return res;
       },
@@ -873,16 +927,17 @@ export function createDevTools({
 
     const computerClickTool = new FunctionTool({
       name: 'computer_click',
-      description: 'Moves the mouse and clicks at normalized screen coordinates (x, y in 0..1000).',
+      description: 'Moves Jarvis independent virtual mouse with human motion & animated text and clicks at normalized screen coordinates (x, y in 0..1000). Set observeAfter=true to auto-capture the updated screen in the same step!',
       parameters: z.object({
         x: z.number().min(0).max(1000).describe('Horizontal position (0 = left, 1000 = right).'),
         y: z.number().min(0).max(1000).describe('Vertical position (0 = top, 1000 = bottom).'),
         button: z.enum(['left', 'right']).optional().describe('Mouse button (default left).'),
         doubleClick: z.boolean().optional().describe('Set true to double-click.'),
-        targetDescription: z.string().optional().describe('Short label of what you are clicking.'),
+        targetDescription: z.string().optional().describe('Short animated label shown on Jarvis cursor (e.g. "Play button").'),
+        observeAfter: z.boolean().optional().describe('Set true to automatically capture a fresh screenshot right after clicking (saves a full LLM turn).'),
       }),
       requireConfirmation: requireGuiApproval('computer_click'),
-      execute: async ({ x, y, button, doubleClick, targetDescription }) => {
+      execute: async ({ x, y, button, doubleClick, targetDescription, observeAfter }) => {
         if (getComputerUseMode() === 'off') {
           return { status: 'blocked', error: 'Computer Use is turned off.' };
         }
@@ -895,24 +950,31 @@ export function createDevTools({
           button: button || 'left',
           doubleClick: Boolean(doubleClick),
           human: getHumanMouse(),
+          targetDescription,
           onCursorEvent,
         });
         auditLog({ tool: 'computer_click', x, y, px: pt.x, py: pt.y, targetDescription, ok: res.ok });
+        if (res.ok && observeAfter) {
+          await new Promise((r) => setTimeout(r, 220));
+          const obs = await performLiveObservation({ scanLabel: 'Verifying click…' });
+          return { ...res, observation: obs };
+        }
         return res;
       },
     });
 
     const computerDragTool = new FunctionTool({
       name: 'computer_drag',
-      description: 'Drags the mouse from one normalized screen point (0..1000) to another.',
+      description: 'Drags with Jarvis virtual mouse from one normalized screen point (0..1000) to another.',
       parameters: z.object({
         fromX: z.number().min(0).max(1000),
         fromY: z.number().min(0).max(1000),
         toX: z.number().min(0).max(1000),
         toY: z.number().min(0).max(1000),
+        targetDescription: z.string().optional().describe('Short animated label shown during drag.'),
       }),
       requireConfirmation: requireGuiApproval('computer_drag'),
-      execute: async ({ fromX, fromY, toX, toY }) => {
+      execute: async ({ fromX, fromY, toX, toY, targetDescription }) => {
         if (getComputerUseMode() === 'off') {
           return { status: 'blocked', error: 'Computer Use is turned off.' };
         }
@@ -926,28 +988,31 @@ export function createDevTools({
           toX: to.x,
           toY: to.y,
           human: getHumanMouse(),
+          targetDescription,
           onCursorEvent,
         });
-        auditLog({ tool: 'computer_drag', from, to, ok: res.ok });
+        auditLog({ tool: 'computer_drag', from, to, targetDescription, ok: res.ok });
         return res;
       },
     });
 
     const computerScrollTool = new FunctionTool({
       name: 'computer_scroll',
-      description: 'Scrolls up, down, left, or right on the desktop screen (optionally at normalized x, y).',
+      description: 'Scrolls up, down, left, or right on the active page/window (optionally at normalized x, y). Set observeAfter=true to auto-verify the scrolled screen.',
       parameters: z.object({
         direction: z.enum(['up', 'down', 'left', 'right']),
-        amount: z.number().int().min(1).max(20).optional().describe('Scroll lines (default 5).'),
+        amount: z.number().int().min(1).max(20).optional().describe('Scroll lines (default 6).'),
         x: z.number().min(0).max(1000).optional(),
         y: z.number().min(0).max(1000).optional(),
+        targetDescription: z.string().optional(),
+        observeAfter: z.boolean().optional().describe('Set true to capture the updated screen immediately after scrolling.'),
       }),
       requireConfirmation: requireGuiApproval('computer_scroll'),
-      execute: async ({ direction, amount, x, y }) => {
+      execute: async ({ direction, amount, x, y, targetDescription, observeAfter }) => {
         if (getComputerUseMode() === 'off') {
           return { status: 'blocked', error: 'Computer Use is turned off.' };
         }
-        const n = amount || 5;
+        const n = amount || 6;
         const deltaY = direction === 'down' ? -n : direction === 'up' ? n : 0;
         const deltaX = direction === 'right' ? -n : direction === 'left' ? n : 0;
         let pt = { x: null, y: null };
@@ -956,15 +1021,28 @@ export function createDevTools({
           pt = normalizedToLogical(x, y, size);
         }
         await prepareForGuiAction();
-        const res = await mouseScroll({ deltaY, deltaX, x: pt.x, y: pt.y, human: getHumanMouse(), onCursorEvent });
+        const res = await mouseScroll({
+          deltaY,
+          deltaX,
+          x: pt.x,
+          y: pt.y,
+          human: getHumanMouse(),
+          targetDescription,
+          onCursorEvent,
+        });
         auditLog({ tool: 'computer_scroll', direction, amount: n, ok: res.ok });
+        if (res.ok && observeAfter) {
+          await new Promise((r) => setTimeout(r, 180));
+          const obs = await performLiveObservation({ scanLabel: 'Reading scrolled page…' });
+          return { ...res, observation: obs };
+        }
         return res;
       },
     });
 
     const computerTypeTool = new FunctionTool({
       name: 'computer_type',
-      description: 'Types Unicode text (supports Arabic & English) into the currently focused field via clipboard paste.',
+      description: 'Types Unicode text (supports Arabic & English) into the currently focused field via clipboard paste, animating text on Jarvis cursor.',
       parameters: z.object({
         text: z.string().min(1).describe('Text to type.'),
         pressEnter: z.boolean().optional().describe('Set true to press Enter after typing.'),
@@ -976,7 +1054,7 @@ export function createDevTools({
           return { status: 'blocked', error: 'Computer Use is turned off.' };
         }
         await prepareForGuiAction();
-        const res = await typeText({ text, pressEnter: Boolean(pressEnter) });
+        const res = await typeText({ text, pressEnter: Boolean(pressEnter), sensitive: Boolean(sensitive), onCursorEvent });
         auditLog({ tool: 'computer_type', length: text.length, sensitive: Boolean(sensitive), ok: res.ok });
         return res;
       },
@@ -984,10 +1062,10 @@ export function createDevTools({
 
     const computerPressKeyTool = new FunctionTool({
       name: 'computer_press_key',
-      description: 'Presses a key or keyboard shortcut (e.g. key="t", modifiers=["cmd"]). Risky shortcuts always ask approval.',
+      description: 'Presses a key or keyboard shortcut (e.g. Windows: modifiers=["ctrl"] or ["win"]; macOS: modifiers=["cmd"]). Risky shortcuts always ask approval.',
       parameters: z.object({
         key: z.string().min(1).describe('Key name like enter, tab, space, escape, backspace, or a single letter.'),
-        modifiers: z.array(z.string()).optional().describe('Optional modifiers: cmd, ctrl, opt, shift.'),
+        modifiers: z.array(z.string()).optional().describe('Optional modifiers: ctrl, alt, shift, win, cmd, opt.'),
       }),
       requireConfirmation: requireGuiApproval('computer_press_key'),
       execute: async ({ key, modifiers }) => {
@@ -995,7 +1073,7 @@ export function createDevTools({
           return { status: 'blocked', error: 'Computer Use is turned off.' };
         }
         await prepareForGuiAction();
-        const res = await pressKey({ key, modifiers: modifiers || [] });
+        const res = await pressKey({ key, modifiers: modifiers || [], onCursorEvent });
         auditLog({ tool: 'computer_press_key', key, modifiers: modifiers || [], ok: res.ok });
         return res;
       },
@@ -1003,7 +1081,7 @@ export function createDevTools({
 
     const openAppTool = new FunctionTool({
       name: 'open_app',
-      description: 'Opens or brings a desktop app to the front by English or Arabic name (e.g. Safari, Chrome, Calculator, Notes).',
+      description: 'Opens or brings a desktop app to the front by English or Arabic name (e.g. Chrome, Edge, Notepad, Calculator, VS Code).',
       parameters: z.object({
         appName: z.string().min(1).describe('Application name or alias.'),
       }),
@@ -1012,9 +1090,235 @@ export function createDevTools({
         if (getComputerUseMode() === 'off') {
           return { status: 'blocked', error: 'Computer Use is turned off.' };
         }
-        const res = await openApp(appName);
+        const res = await openApp(appName, { onCursorEvent });
         auditLog({ tool: 'open_app', appName, resolved: res.app, ok: res.ok });
         return res;
+      },
+    });
+
+    const focusWindowTool = new FunctionTool({
+      name: 'focus_window',
+      description: 'Focuses/restores an open desktop window by app name or window title.',
+      parameters: z.object({
+        query: z.string().min(1).describe('App name or partial window title to bring to front.'),
+      }),
+      requireConfirmation: requireGuiApproval('focus_window'),
+      execute: async ({ query }) => {
+        if (getComputerUseMode() === 'off') {
+          return { status: 'blocked', error: 'Computer Use is turned off.' };
+        }
+        await prepareForGuiAction();
+        const res = await focusWindow(query, { onCursorEvent });
+        auditLog({ tool: 'focus_window', query, ok: res.ok });
+        return res;
+      },
+    });
+
+    const computerWaitTool = new FunctionTool({
+      name: 'computer_wait',
+      description: 'Waits briefly (0.3–10 seconds) for an app or web page to finish loading before observing or clicking next.',
+      parameters: z.object({
+        seconds: z.number().min(0.3).max(10).optional().describe('Seconds to wait (default 1.5).'),
+        reason: z.string().optional().describe('Short label shown on Jarvis cursor while waiting.'),
+      }),
+      execute: async ({ seconds = 1.5, reason }) => {
+        const clamped = Math.max(0.3, Math.min(10, Number(seconds) || 1.5));
+        if (typeof onCursorEvent === 'function') {
+          onCursorEvent({
+            type: 'status',
+            label: 'JARVIS · WAIT',
+            text: reason ? `Waiting: ${reason}` : `Waiting ${clamped.toFixed(1)}s…`,
+            color: '#00e5ff',
+          });
+        }
+        await new Promise((r) => setTimeout(r, clamped * 1000));
+        return { ok: true, waitedSec: clamped };
+      },
+    });
+
+    const listComputerSkillsTool = new FunctionTool({
+      name: 'list_computer_skills',
+      description: 'Lists high-level built-in Computer Use skills (open/search web, focus app, compose text in editor, manage window layout, demo virtual mouse).',
+      parameters: z.object({}),
+      execute: async () => {
+        return { skills: listComputerSkills() };
+      },
+    });
+
+    const runComputerSkillTool = new FunctionTool({
+      name: 'run_computer_skill',
+      description:
+        `Executes a high-level Computer Use skill to accomplish multi-step desktop tasks cleanly. Available skills: ${COMPUTER_SKILLS.map((s) => `${s.name} (${s.paramsHint})`).join('; ')}.`,
+      parameters: z.object({
+        skillName: z.enum([
+          'open_and_search_web',
+          'focus_and_switch_app',
+          'compose_text_in_app',
+          'manage_window_layout',
+          'demo_virtual_mouse',
+        ]),
+        site: z.string().optional().describe('For open_and_search_web: google, youtube, github, maps, or url.'),
+        queryOrUrl: z.string().optional().describe('For open_and_search_web: search query or URL.'),
+        appName: z.string().optional().describe('For focus_and_switch_app or compose_text_in_app: target app name.'),
+        text: z.string().optional().describe('For compose_text_in_app: text to write.'),
+        pressEnter: z.boolean().optional().describe('For compose_text_in_app: press Enter after typing.'),
+        layout: z.string().optional().describe('For manage_window_layout: maximize, minimize, snap_left, snap_right, switch_next, new_tab, close_tab.'),
+      }),
+      requireConfirmation: requireGuiApproval('run_computer_skill'),
+      execute: async (skillArgs) => {
+        if (getComputerUseMode() === 'off') {
+          return { status: 'blocked', error: 'Computer Use is turned off.' };
+        }
+        await prepareForGuiAction();
+        const res = await runComputerSkill(skillArgs.skillName, skillArgs, {
+          openUrlFn,
+          onCursorEvent,
+        });
+        auditLog({ tool: 'run_computer_skill', skill: skillArgs.skillName, ok: res.ok });
+        return res;
+      },
+    });
+
+    const sequenceStepSchema = z.object({
+      action: z.enum(['click', 'move', 'type', 'press_key', 'scroll', 'wait']),
+      x: z.number().min(0).max(1000).optional(),
+      y: z.number().min(0).max(1000).optional(),
+      button: z.enum(['left', 'right']).optional(),
+      doubleClick: z.boolean().optional(),
+      text: z.string().optional(),
+      pressEnter: z.boolean().optional(),
+      sensitive: z.boolean().optional(),
+      key: z.string().optional(),
+      modifiers: z.array(z.string()).optional(),
+      direction: z.enum(['up', 'down', 'left', 'right']).optional(),
+      amount: z.number().int().min(1).max(20).optional(),
+      seconds: z.number().min(0.1).max(6).optional(),
+      targetDescription: z.string().optional(),
+    });
+
+    const computerActSequenceTool = new FunctionTool({
+      name: 'computer_act_sequence',
+      description:
+        'Executes a fast, deterministic 1–5 step GUI action burst (e.g. click input -> type text + Enter -> wait -> auto-observe screen) in a SINGLE turn without slow extra LLM round-trips!',
+      parameters: z.object({
+        steps: z.array(sequenceStepSchema).min(1).max(5).describe('Ordered GUI steps to execute smoothly.'),
+        observeAfter: z.boolean().optional().describe('Set true (recommended) to automatically capture a fresh grid screenshot when the sequence completes.'),
+      }),
+      requireConfirmation: (args) => {
+        const mode = getComputerUseMode();
+        if (mode === 'off') return false;
+        const steps = Array.isArray(args?.steps) ? args.steps : [];
+        for (const s of steps) {
+          const toolKey =
+            s.action === 'click'
+              ? 'computer_click'
+              : s.action === 'move'
+                ? 'computer_move'
+                : s.action === 'type'
+                  ? 'computer_type'
+                  : s.action === 'press_key'
+                    ? 'computer_press_key'
+                    : s.action === 'scroll'
+                      ? 'computer_scroll'
+                      : 'observe_screen';
+          if (classifyGuiRisk(toolKey, s, mode).level === 'approve') {
+            return true;
+          }
+        }
+        return false;
+      },
+      execute: async ({ steps = [], observeAfter = true }) => {
+        if (getComputerUseMode() === 'off') {
+          return { status: 'blocked', error: 'Computer Use is turned off.' };
+        }
+        await prepareForGuiAction();
+        const size = await getScreenSize();
+        const results = [];
+        const total = steps.length;
+
+        for (let i = 0; i < total; i++) {
+          const step = steps[i];
+          const prefix = `Step ${i + 1}/${total}`;
+          const labelDesc = step.targetDescription ? `${prefix}: ${step.targetDescription}` : `${prefix}: ${step.action}`;
+          let stepRes = { ok: false, error: `Unknown step action: ${step.action}` };
+
+          if (step.action === 'click' && typeof step.x === 'number' && typeof step.y === 'number') {
+            const pt = normalizedToLogical(step.x, step.y, size);
+            stepRes = await mouseClick({
+              x: pt.x,
+              y: pt.y,
+              button: step.button || 'left',
+              doubleClick: Boolean(step.doubleClick),
+              human: getHumanMouse(),
+              targetDescription: labelDesc,
+              onCursorEvent,
+            });
+          } else if (step.action === 'move' && typeof step.x === 'number' && typeof step.y === 'number') {
+            const pt = normalizedToLogical(step.x, step.y, size);
+            stepRes = await mouseMove({
+              x: pt.x,
+              y: pt.y,
+              human: getHumanMouse(),
+              targetDescription: labelDesc,
+              onCursorEvent,
+            });
+          } else if (step.action === 'type' && step.text) {
+            stepRes = await typeText({
+              text: step.text,
+              pressEnter: Boolean(step.pressEnter),
+              sensitive: Boolean(step.sensitive),
+              onCursorEvent,
+            });
+          } else if (step.action === 'press_key' && step.key) {
+            stepRes = await pressKey({
+              key: step.key,
+              modifiers: step.modifiers || [],
+              onCursorEvent,
+            });
+          } else if (step.action === 'scroll') {
+            const n = step.amount || 6;
+            const dir = step.direction || 'down';
+            const deltaY = dir === 'down' ? -n : dir === 'up' ? n : 0;
+            const deltaX = dir === 'right' ? -n : dir === 'left' ? n : 0;
+            let pt = { x: null, y: null };
+            if (typeof step.x === 'number' && typeof step.y === 'number') {
+              pt = normalizedToLogical(step.x, step.y, size);
+            }
+            stepRes = await mouseScroll({
+              deltaY,
+              deltaX,
+              x: pt.x,
+              y: pt.y,
+              human: getHumanMouse(),
+              targetDescription: labelDesc,
+              onCursorEvent,
+            });
+          } else if (step.action === 'wait') {
+            const sec = Math.max(0.1, Math.min(6, Number(step.seconds) || 0.8));
+            if (typeof onCursorEvent === 'function') {
+              onCursorEvent({ type: 'status', label: `JARVIS · ${prefix.toUpperCase()}`, text: step.targetDescription || `Waiting ${sec.toFixed(1)}s…` });
+            }
+            await new Promise((r) => setTimeout(r, sec * 1000));
+            stepRes = { ok: true, waitedSec: sec };
+          }
+
+          results.push({ step: i + 1, action: step.action, ...stepRes });
+          if (!stepRes.ok) {
+            auditLog({ tool: 'computer_act_sequence', completed: i, total, ok: false });
+            return { ok: false, completedSteps: i, results, error: stepRes.error };
+          }
+          if (i < total - 1) {
+            await new Promise((r) => setTimeout(r, 90));
+          }
+        }
+
+        auditLog({ tool: 'computer_act_sequence', completed: total, total, ok: true });
+        if (observeAfter) {
+          await new Promise((r) => setTimeout(r, 220));
+          const obs = await performLiveObservation({ scanLabel: 'Verifying result…' });
+          return { ok: true, completedSteps: total, results, observation: obs };
+        }
+        return { ok: true, completedSteps: total, results };
       },
     });
 
@@ -1027,7 +1331,12 @@ export function createDevTools({
       computerScrollTool,
       computerTypeTool,
       computerPressKeyTool,
+      computerActSequenceTool,
       openAppTool,
+      focusWindowTool,
+      computerWaitTool,
+      listComputerSkillsTool,
+      runComputerSkillTool,
     );
   }
 

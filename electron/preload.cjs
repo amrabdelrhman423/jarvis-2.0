@@ -37,6 +37,17 @@ contextBridge.exposeInMainWorld('jarvisDesktop', {
   computer: {
     getPermissions: () => ipcRenderer.invoke('computer:permissions'),
     openPermission: (kind) => ipcRenderer.invoke('computer:open-permission', kind),
+    demoMouse: () => ipcRenderer.invoke('computer:demo-mouse'),
+  },
+  gesture: {
+    grabWindow: () => ipcRenderer.invoke('gesture:window-grab'),
+    moveWindow: (payload) => ipcRenderer.invoke('gesture:window-move', payload),
+    moveWindowFast: (payload) => ipcRenderer.send('gesture:window-move-fast', payload),
+    windowAction: (payload) => ipcRenderer.invoke('gesture:window-action', payload),
+    airScroll: (payload) => ipcRenderer.invoke('gesture:air-scroll', payload),
+    airClick: (payload) => ipcRenderer.invoke('gesture:air-click', payload),
+    sendOverlay: (cmd) => ipcRenderer.send('gesture:overlay', cmd),
+    requestCameraPermission: () => ipcRenderer.invoke('gesture:camera-permission'),
   },
   loadAiConfig: () => ipcRenderer.invoke('config:load'),
   saveAiConfig: (cfg) => ipcRenderer.invoke('config:save', cfg),

@@ -31,6 +31,7 @@ export function createJarvisStore(initialOverrides = {}) {
     isSpeaking: false,
     isListening: false,
     audioLevel: 0,
+    audioBands: new Float32Array(32),
     voiceEnabled: true,
     sfxEnabled: true,
     settingsOpen: false,
@@ -317,20 +318,42 @@ export function createJarvisStore(initialOverrides = {}) {
 
     setSpeaking(flag) {
       state.isSpeaking = Boolean(flag);
-      if (!state.isSpeaking) {
+      if (!state.isSpeaking && !state.isListening) {
         state.audioLevel = 0;
+        state.audioBands.fill(0);
       }
       notify();
     },
 
     setListening(flag) {
       state.isListening = Boolean(flag);
+      if (!state.isSpeaking && !state.isListening) {
+        state.audioLevel = 0;
+        state.audioBands.fill(0);
+      }
       notify();
     },
 
     setAudioLevel(level) {
       const num = Number(level);
       state.audioLevel = Number.isFinite(num) ? Math.max(0, Math.min(1, num)) : 0;
+    },
+
+    setAudioBands(bands) {
+      const target = state.audioBands;
+      if (!bands || typeof bands.length !== 'number') {
+        target.fill(0);
+        return;
+      }
+      const len = Math.min(target.length, bands.length);
+      for (let i = 0; i < target.length; i++) {
+        if (i < len) {
+          const num = Number(bands[i]);
+          target[i] = Number.isFinite(num) ? Math.max(0, Math.min(1, num)) : 0;
+        } else {
+          target[i] = 0;
+        }
+      }
     },
 
     setVoiceEnabled(flag) {

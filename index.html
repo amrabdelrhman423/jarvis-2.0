@@ -15,6 +15,7 @@
     <div class="holo-stage" aria-hidden="true">
       <canvas id="hologram-canvas"></canvas>
     </div>
+    <div id="boot-scanline" aria-hidden="true"></div>
 
     <!-- Clickable Standby Reactor Trigger -->
     <button id="standby-orb-trigger" type="button" aria-label="Wake Jarvis and launch briefing" title="Click to wake Jarvis"></button>
@@ -105,6 +106,7 @@
             <span id="pill-stt-ready" class="key-pill">Voice STT</span>
             <button id="pill-clap-wake" type="button" class="key-pill" title="Toggle double-clap wake">Clap Wake</button>
             <button id="pill-computer-use" type="button" class="key-pill is-ok" title="Cycle Computer Use mode (Off / Safe / Drive)">Computer: Drive ⚡</button>
+            <button id="pill-camera-gestures" type="button" class="key-pill" title="Toggle Camera Air Gestures (pinch to move, fist to close, palm to open, swipe to switch)">Air Gestures Off</button>
           </div>
         </div>
       </aside>
@@ -325,7 +327,7 @@
           <nav class="settings-tabs" role="tablist" aria-label="Settings sections">
             <button type="button" class="settings-tab-btn is-active" data-settings-tab="ai" role="tab" aria-selected="true">AI &amp; Keys</button>
             <button type="button" class="settings-tab-btn desktop-only" data-settings-tab="voice" role="tab" aria-selected="false">Voice &amp; Audio</button>
-            <button type="button" class="settings-tab-btn desktop-only" data-settings-tab="computer" role="tab" aria-selected="false">Computer &amp; Mac</button>
+            <button type="button" class="settings-tab-btn desktop-only" data-settings-tab="computer" role="tab" aria-selected="false">Computer &amp; Control</button>
             <button type="button" class="settings-tab-btn desktop-only" data-settings-tab="display" role="tab" aria-selected="false">Display &amp; Keys</button>
           </nav>
 
@@ -370,9 +372,9 @@
                 <div class="form-field" style="margin-bottom:0;">
                   <label for="settings-agent-model">Response Mode</label>
                   <select id="settings-agent-model">
-                    <option value="gemini-3.5-flash-lite">Fast Mode · Gemini 3.5 Flash Lite (Default)</option>
-                    <option value="gemini-3.1-flash-lite">Lite Mode · Gemini 3.1 Flash Lite</option>
-                    <option value="gemini-3-flash-preview">Deep Mode · Gemini 3 Flash Preview</option>
+                    <option value="gemini-3.5-flash-lite">Fast Mode (Default)</option>
+                    <option value="gemini-3.1-flash-lite">Lite Mode</option>
+                    <option value="gemini-3-flash-preview">Deep Mode</option>
                   </select>
                 </div>
               </div>
@@ -463,10 +465,69 @@
                   <button id="btn-perm-screen" class="dock-btn" type="button" style="width:100%;">Screen Recording: Checking…</button>
                   <button id="btn-perm-access" class="dock-btn" type="button" style="width:100%;">Accessibility: Checking…</button>
                 </div>
-                <label class="checkbox-field" for="settings-human-mouse" style="margin-top:10px;">
-                  <input id="settings-human-mouse" type="checkbox" checked />
-                  <span>Jarvis Animated Virtual Mouse (separate glowing cursor, keeps your mouse in place)</span>
+                <div class="agent-settings-row" style="margin-top:10px; align-items:center;">
+                  <label class="checkbox-field" for="settings-human-mouse" style="margin-top:0;">
+                    <input id="settings-human-mouse" type="checkbox" checked />
+                    <span>Jarvis Animated Virtual Mouse (separate glowing cursor, keeps your mouse in place)</span>
+                  </label>
+                  <button id="btn-test-virtual-mouse" class="dock-btn" type="button" style="flex-shrink:0;">Test Jarvis Mouse</button>
+                </div>
+              </div>
+
+              <div class="settings-card-group">
+                <div class="settings-group-head">
+                  <span class="agent-settings-divider" style="margin-bottom:0;">Air Gestures (Camera Screen Control)</span>
+                  <button id="btn-show-gesture-guide" class="mini-btn" type="button">Show On-Screen Guide</button>
+                </div>
+                <div class="agent-settings-row" style="align-items:center;">
+                  <label class="checkbox-field" for="settings-camera-gestures" style="margin-top:0;">
+                    <input id="settings-camera-gestures" type="checkbox" />
+                    <span>Enable Camera Air Gestures (100% local &amp; offline)</span>
+                  </label>
+                  <label class="checkbox-field" for="settings-camera-radar" style="margin-top:0;">
+                    <input id="settings-camera-radar" type="checkbox" checked />
+                    <span>Show Hand Radar HUD</span>
+                  </label>
+                </div>
+                <label class="checkbox-field" for="settings-camera-two-hands" style="margin-top:6px;">
+                  <input id="settings-camera-two-hands" type="checkbox" />
+                  <span>Enable Two-Hand Overview Gesture (off = fastest 1-hand performance)</span>
                 </label>
+                <div class="agent-settings-row" style="margin-top:8px;">
+                  <div class="form-field" style="margin-bottom:0;">
+                    <label for="settings-camera-device">Camera</label>
+                    <select id="settings-camera-device">
+                      <option value="">Auto (Default Camera)</option>
+                    </select>
+                  </div>
+                  <div class="form-field" style="margin-bottom:0;">
+                    <label for="settings-camera-feel">Movement &amp; Timing Feel</label>
+                    <select id="settings-camera-feel">
+                      <option value="smooth">Smooth &amp; Steady (Recommended)</option>
+                      <option value="fast">Fast &amp; Snappy</option>
+                      <option value="relaxed">Relaxed (Extra Safe Timing)</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="agent-settings-row" style="margin-top:8px;">
+                  <div class="form-field" style="margin-bottom:0;">
+                    <label for="settings-camera-fist">Closed Fist Hold</label>
+                    <select id="settings-camera-fist">
+                      <option value="close">Close Active Window (Safe)</option>
+                      <option value="minimize">Minimize Active Window</option>
+                    </select>
+                  </div>
+                  <div class="form-field" style="margin-bottom:0;">
+                    <label for="settings-camera-swipe">Horizontal Hand Swipe (Window to Window)</label>
+                    <select id="settings-camera-swipe">
+                      <option value="windows">Switch Open Windows (Carousel)</option>
+                      <option value="desktops">Switch Virtual Desktops</option>
+                    </select>
+                  </div>
+                </div>
+                <p class="modal-note" style="margin-top:8px; line-height:1.5;">
+                  <strong>☝️ Point + Quick Pinch Tap:</strong> Click (<strong>2× Tap:</strong> Double-Click) · <strong>Swipe Left / Right:</strong> Switch Window to Window · <strong>Pinch + Hold/Move:</strong> Drag &amp; Edge Snap · <strong>Fist Hold:</strong> Close/Minimize · <strong>Open Palm Hold:</strong> Open/Restore · <strong>✌️ Up/Down:</strong> Air Scroll
+                </p>
               </div>
 
               <div class="settings-card-group">

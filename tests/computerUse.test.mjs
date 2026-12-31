@@ -3,16 +3,24 @@ import assert from 'node:assert/strict';
 import {
   buildShortcutSignature,
   classifyGuiRisk,
+  formatActionLabel,
   generateHumanPath,
+  getActiveWindow,
   getJarvisCursorPos,
+  listOpenWindows,
   mouseMove,
   normalizedToLogical,
+  observeDesktop,
   resetJarvisCursorPos,
+  resetLastObservedHash,
   resolveAppName,
+  resolveWindowsAppTarget,
 } from '../electron/agent/computerUse.mjs';
+import { mapKeyToWinVk, shutdownWinInputHelper } from '../electron/agent/winInputHelper.mjs';
+import { listComputerSkills, runComputerSkill } from '../electron/agent/computerSkills.mjs';
 import { executeInstantCommand, parseInstantCommand } from '../electron/agent/instantCommands.mjs';
 import { DEFAULT_AGENT_SETTINGS } from '../electron/configStore.mjs';
-import { createDevTools } from '../electron/agent/tools.mjs';
+import { createDevTools, pruneOlderScreenshots } from '../electron/agent/tools.mjs';
 import { createWorkspaceGuard, getDefaultRoot } from '../electron/agent/workspace.mjs';
 
 test('normalizedToLogical maps 0..1000 coordinates and clamps out-of-range values', () => {
@@ -63,7 +71,23 @@ test('parseInstantCommand handles English & Arabic instant commands and rejects 
 
   assert.equal(parseInstantCommand('next tab')?.key, 'tab');
   assert.equal(parseInstantCommand('التاب الجاي')?.key, 'tab');
-  assert.deepEqual(parseInstantCommand('new tab')?.modifiers, ['cmd']);
+  assert.deepEqual(parseInstantCommand('new tab', null, 'darwin')?.modifiers, ['cmd']);
+  assert.deepEqual(parseInstantCommand('new tab', null, 'win32')?.modifiers, ['ctrl']);
+  assert.deepEqual(parseInstantCommand('go back', null, 'win32'), {
+    kind: 'press_key',
+    key: 'left',
+    modifiers: ['alt'],
+    isAr: false,
+    label: 'back',
+  });
+  assert.equal(parseInstantCommand('test your mouse')?.kind, 'demo_mouse');
+  assert.equal(parseInstantCommand('جرب الماوس')?.kind, 'demo_mouse');
+  assert.deepEqual(parseInstantCommand('enable camera gestures'), { kind: 'camera_gestures', enabled: true, isAr: false });
+  assert.deepEqual(parseInstantCommand('اقفل الكاميرا'), { kind: 'camera_gestures', enabled: false, isAr: true });
+  assert.equal(parseInstantCommand('next window')?.action, 'next_window');
+  assert.equal(parseInstantCommand('previous window')?.action, 'prev_window');
+  assert.equal(parseInstantCommand('الشاشة اللي بعدها')?.action, 'next_window');
+  assert.equal(parseInstantCommand('النافذة السابقة')?.action, 'prev_window');
 
   assert.equal(parseInstantCommand('volume up')?.action, 'up');
   assert.equal(parseInstantCommand('علي الصوت')?.action, 'up');
@@ -169,3 +193,155 @@ test('virtual Jarvis mouse emits animated glide events without moving the real c
   assert.ok(Array.isArray(events[0].points) && events[0].points.length >= 12);
   assert.deepEqual(getJarvisCursorPos(), { x: 420, y: 260 });
 });
+
+test('Windows targets, key mapping, and formatted action labels resolve cleanly', () => {
+  assert.equal(resolveWindowsAppTarget('chrome'), 'chrome');
+  assert.equal(resolveWindowsAppTarget('المفكرة'), 'notepad.exe');
+  assert.equal(resolveWindowsAppTarget('حاسبة'), 'calc.exe');
+  assert.equal(resolveWindowsAppTarget('الإعدادات'), 'ms-settings:');
+
+  assert.deepEqual(mapKeyToWinVk('t', ['ctrl']), { mods: [0x11], vk: 84 });
+  assert.deepEqual(mapKeyToWinVk('left', ['alt']), { mods: [0x12], vk: 0x25 });
+  assert.deepEqual(mapKeyToWinVk('f5', []), { mods: [], vk: 0x74 });
+
+  assert.deepEqual(formatActionLabel('click', 'Search bar'), {
+    tag: 'JARVIS · CLICK',
+    text: 'Search bar',
+  });
+});
+
+test('computerSkills lists skills and runs demo_virtual_mouse, compose_text_in_app, and manage_window_layout with animated cursor events', async () => {
+  const skills = listComputerSkills();
+  assert.ok(skills.length >= 5);
+
+  const cursorEvents = [];
+  const demoRes = await runComputerSkill('demo_virtual_mouse', {}, {
+    getScreenSize: async () => ({ width: 1000, height: 800 }),
+    wait: async () => {},
+    onCursorEvent: (ev) => cursorEvents.push(ev),
+  });
+  assert.equal(demoRes.ok, true);
+  assert.ok(cursorEvents.some((e) => e.type === 'task_start'));
+  assert.ok(cursorEvents.filter((e) => e.type === 'glide').length === 3);
+  assert.ok(cursorEvents.some((e) => e.type === 'task_end' && /ready/i.test(e.text)));
+
+  const calls = [];
+  const composeRes = await runComputerSkill(
+    'compose_text_in_app',
+    { appName: 'Notepad', text: 'Hello Boss', pressEnter: true },
+    {
+      platform: 'win32',
+      getScreenSize: async () => ({ width: 1920, height: 1080 }),
+      wait: async () => {},
+      focusWindow: async (q) => {
+        calls.push(['focus', q]);
+        return { ok: true };
+      },
+      mouseClick: async (opts) => {
+        calls.push(['click', opts.targetDescription]);
+        return { ok: true };
+      },
+      typeText: async (opts) => {
+        calls.push(['type', opts.text, opts.pressEnter]);
+        return { ok: true };
+      },
+      onCursorEvent: (ev) => cursorEvents.push(ev),
+    },
+  );
+  assert.equal(composeRes.ok, true);
+  assert.deepEqual(calls, [
+    ['focus', 'Notepad'],
+    ['click', 'Notepad editor'],
+    ['type', 'Hello Boss', true],
+  ]);
+
+  const layoutCalls = [];
+  const layoutRes = await runComputerSkill(
+    'manage_window_layout',
+    { layout: 'snap_left' },
+    {
+      platform: 'win32',
+      pressKey: async (opts) => {
+        layoutCalls.push(opts);
+        return { ok: true };
+      },
+    },
+  );
+  assert.equal(layoutRes.ok, true);
+  assert.deepEqual(layoutCalls[0], { key: 'left', modifiers: ['win'], onCursorEvent: null });
+});
+
+test('pruneOlderScreenshots strips stale inline images and computer_act_sequence enforces safety & burst steps', async () => {
+  const contents = [
+    {
+      role: 'user',
+      parts: [
+        { text: 'old screenshot' },
+        { inlineData: { mimeType: 'image/jpeg', data: 'OLD_BASE64_DATA' } },
+      ],
+    },
+    { role: 'model', parts: [{ text: 'clicked search' }] },
+  ];
+  const pruned = pruneOlderScreenshots(contents);
+  assert.equal(pruned, 1);
+  assert.equal(contents[0].parts[1].inlineData, undefined);
+  assert.match(contents[0].parts[1].text, /omitted/i);
+
+  const cursorEvents = [];
+  const tools = createDevTools({
+    workspace: createWorkspaceGuard({ roots: [getDefaultRoot()] }),
+    getComputerUseMode: () => 'drive',
+    onCursorEvent: (ev) => cursorEvents.push(ev),
+  });
+  const seqTool = tools.find((t) => t.name === 'computer_act_sequence');
+  assert.ok(seqTool, 'Expected computer_act_sequence tool');
+
+  // Safe burst in Drive Mode needs no confirmation
+  assert.equal(
+    seqTool.requireConfirmation({ steps: [{ action: 'move', x: 500, y: 500 }, { action: 'wait', seconds: 0.1 }] }),
+    false,
+  );
+  // Sensitive typing or risky shortcut inside a burst MUST trigger confirmation
+  assert.equal(
+    seqTool.requireConfirmation({ steps: [{ action: 'type', text: 'p@ss', sensitive: true }] }),
+    true,
+  );
+  assert.equal(
+    seqTool.requireConfirmation({ steps: [{ action: 'press_key', key: 'f4', modifiers: ['alt'] }] }),
+    true,
+  );
+
+  // Execute a real non-destructive move + wait burst without observing
+  const burstRes = await seqTool.execute({
+    steps: [
+      { action: 'move', x: 400, y: 400, targetDescription: 'test target' },
+      { action: 'wait', seconds: 0.1, targetDescription: 'brief pause' },
+    ],
+    observeAfter: false,
+  });
+  assert.equal(burstRes.ok, true);
+  assert.equal(burstRes.completedSteps, 2);
+  assert.ok(cursorEvents.some((e) => e.type === 'glide' && /Step 1\/2/.test(e.text)));
+});
+
+if (process.platform === 'win32') {
+  test('winInputHelper single-call observeDesktop captures grid screenshot, hash, and windows cleanly', async () => {
+    try {
+      resetLastObservedHash();
+      const res = await listOpenWindows();
+      assert.equal(res.ok, true);
+      assert.ok(Array.isArray(res.windows));
+      const active = await getActiveWindow();
+      assert.equal(typeof active.ok, 'boolean');
+
+      const obs1 = await observeDesktop({ maxWidth: 960, quality: 62, drawGrid: true });
+      assert.equal(obs1.ok, true);
+      assert.equal(obs1.hasGrid, true);
+      assert.ok(obs1.base64.length > 1000);
+      assert.ok(obs1.screenHash.length === 16);
+      assert.equal(obs1.screenChanged, true);
+    } finally {
+      shutdownWinInputHelper();
+    }
+  });
+}

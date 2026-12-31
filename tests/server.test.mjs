@@ -44,6 +44,17 @@ test('server serves index.html, /api/metrics JSON, and blocks path traversal', a
     const traversalStatus = await rawGetStatus(port, '/%2e%2e/package.json');
     assert.ok(traversalStatus === 403 || traversalStatus === 404);
 
+    // Local offline hand-tracking assets must be served with correct MIME types and block traversal
+    const wasmHead = await fetch(`${baseUrl}/vendor/vision/wasm/vision_wasm_internal.wasm`, { method: 'HEAD' });
+    assert.equal(wasmHead.status, 200);
+    assert.match(wasmHead.headers.get('content-type') || '', /application\/wasm/i);
+
+    const modelHead = await fetch(`${baseUrl}/assets/models/hand_landmarker.task`, { method: 'HEAD' });
+    assert.equal(modelHead.status, 200);
+
+    const vendorTraversal = await rawGetStatus(port, '/vendor/vision/%2e%2e/package.json');
+    assert.equal(vendorTraversal, 403);
+
     // HEAD / should return 200 with Content-Length and empty body
     const headResult = await new Promise((resolve, reject) => {
       const req = http.request({ host: '127.0.0.1', port, path: '/', method: 'HEAD' }, (res) => {

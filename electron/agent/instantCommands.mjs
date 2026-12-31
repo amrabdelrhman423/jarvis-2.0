@@ -1,7 +1,7 @@
 import { resolveAppName } from './computerUse.mjs';
 
 const ARABIC_RE = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/;
-const REPEATABLE_KINDS = new Set(['scroll', 'press_key', 'volume']);
+const REPEATABLE_KINDS = new Set(['scroll', 'press_key', 'volume', 'window_action']);
 
 function parseKeyCombo(comboRaw) {
   const parts = String(comboRaw || '')
@@ -20,12 +20,13 @@ function parseKeyCombo(comboRaw) {
   return { key, modifiers };
 }
 
-export function parseInstantCommand(rawText, lastAction = null) {
+export function parseInstantCommand(rawText, lastAction = null, platform = process.platform) {
   const raw = String(rawText || '').trim();
   if (!raw) return null;
   const clean = raw.replace(/[.!؟،]+$/g, '').trim();
   const lower = clean.toLowerCase();
   const isAr = ARABIC_RE.test(clean);
+  const primaryMod = platform === 'darwin' ? 'cmd' : 'ctrl';
 
   // Explicit type / اكتب (can contain more words)
   const typeMatch = clean.match(/^(?:type|اكتب)\s+(.+)$/i);
@@ -51,6 +52,19 @@ export function parseInstantCommand(rawText, lastAction = null) {
     return null;
   }
 
+  // Demo / test Jarvis virtual mouse
+  if (/^(test mouse|test your mouse|demo mouse|show your mouse|show mouse|جرب الماوس|وريني الماوس|اعمل تيست للماوس)$/i.test(lower)) {
+    return { kind: 'demo_mouse', isAr };
+  }
+
+  // Toggle Camera Air Gestures
+  if (/^(enable camera gestures|start camera gestures|turn on camera gestures|enable air gestures|start air gestures|شغل التحكم بالكاميرا|شغل الكاميرا|افتح التحكم بالكاميرا)$/i.test(lower)) {
+    return { kind: 'camera_gestures', enabled: true, isAr };
+  }
+  if (/^(disable camera gestures|stop camera gestures|turn off camera gestures|disable air gestures|stop air gestures|اقفل التحكم بالكاميرا|اقفل الكاميرا|وقف الكاميرا|وقف التحكم بالكاميرا)$/i.test(lower)) {
+    return { kind: 'camera_gestures', enabled: false, isAr };
+  }
+
   // Reject complex multi-step sentences
   if (/\b(and|then|after that|search for|find)\b/i.test(lower) || /\s(وبعدين|ثم|عشان|ابحث|دور)\s/.test(clean)) {
     return null;
@@ -67,6 +81,14 @@ export function parseInstantCommand(rawText, lastAction = null) {
     return { kind: 'scroll', deltaY: 6, isAr };
   }
 
+  // Window-to-window switching
+  if (/^(next window|switch window|change window|other window|النافذة التالية|النافذه التاليه|الشاشة اللي بعدها|الشاشه اللي بعدها|بدل النافذة|بدل النافذه|غير النافذة|غير النافذه)$/i.test(lower)) {
+    return { kind: 'window_action', action: 'next_window', isAr, label: 'next window' };
+  }
+  if (/^(previous window|prev window|last window|النافذة السابقة|النافذه السابقه|الشاشة اللي قبلها|الشاشه اللي قبلها|ارجع للنافذة اللي قبلها)$/i.test(lower)) {
+    return { kind: 'window_action', action: 'prev_window', isAr, label: 'previous window' };
+  }
+
   // Tabs
   if (/^(next tab|التاب الجاي|تاب اللي بعده|التاب اللي بعده)$/i.test(lower)) {
     return { kind: 'press_key', key: 'tab', modifiers: ['ctrl'], isAr, label: 'next tab' };
@@ -75,32 +97,36 @@ export function parseInstantCommand(rawText, lastAction = null) {
     return { kind: 'press_key', key: 'tab', modifiers: ['ctrl', 'shift'], isAr, label: 'previous tab' };
   }
   if (/^(new tab|open new tab|تاب جديد|افتح تاب جديد|افتح تاب)$/i.test(lower)) {
-    return { kind: 'press_key', key: 't', modifiers: ['cmd'], isAr, label: 'new tab' };
+    return { kind: 'press_key', key: 't', modifiers: [primaryMod], isAr, label: 'new tab' };
   }
   if (/^(close tab|اقفل التاب|اغلق التاب)$/i.test(lower)) {
-    return { kind: 'press_key', key: 'w', modifiers: ['cmd'], isAr, label: 'close tab' };
+    return { kind: 'press_key', key: 'w', modifiers: [primaryMod], isAr, label: 'close tab' };
   }
 
   // Zoom
   if (/^(zoom in|كبر الشاشة|كبر الشاشه|كبر|زووم ان)$/i.test(lower)) {
-    return { kind: 'press_key', key: '=', modifiers: ['cmd'], isAr, label: 'zoom in' };
+    return { kind: 'press_key', key: '=', modifiers: [primaryMod], isAr, label: 'zoom in' };
   }
   if (/^(zoom out|صغر الشاشة|صغر الشاشه|صغر|زووم اوت)$/i.test(lower)) {
-    return { kind: 'press_key', key: '-', modifiers: ['cmd'], isAr, label: 'zoom out' };
+    return { kind: 'press_key', key: '-', modifiers: [primaryMod], isAr, label: 'zoom out' };
   }
   if (/^(reset zoom|رجع الزووم)$/i.test(lower)) {
-    return { kind: 'press_key', key: '0', modifiers: ['cmd'], isAr, label: 'reset zoom' };
+    return { kind: 'press_key', key: '0', modifiers: [primaryMod], isAr, label: 'reset zoom' };
   }
 
   // Browser navigation
   if (/^(go back|back|ارجع ورا|ارجع|لورا)$/i.test(lower)) {
-    return { kind: 'press_key', key: '[', modifiers: ['cmd'], isAr, label: 'back' };
+    return platform === 'darwin'
+      ? { kind: 'press_key', key: '[', modifiers: ['cmd'], isAr, label: 'back' }
+      : { kind: 'press_key', key: 'left', modifiers: ['alt'], isAr, label: 'back' };
   }
   if (/^(go forward|forward|قدام|اطلع قدام)$/i.test(lower)) {
-    return { kind: 'press_key', key: ']', modifiers: ['cmd'], isAr, label: 'forward' };
+    return platform === 'darwin'
+      ? { kind: 'press_key', key: ']', modifiers: ['cmd'], isAr, label: 'forward' }
+      : { kind: 'press_key', key: 'right', modifiers: ['alt'], isAr, label: 'forward' };
   }
   if (/^(refresh|reload|اعمل ريفريش|ريفريش|حدث الصفحة|حدث الصفحه)$/i.test(lower)) {
-    return { kind: 'press_key', key: 'r', modifiers: ['cmd'], isAr, label: 'refresh' };
+    return { kind: 'press_key', key: 'r', modifiers: [primaryMod], isAr, label: 'refresh' };
   }
 
   // Volume
@@ -143,6 +169,20 @@ export function parseInstantCommand(rawText, lastAction = null) {
 export async function executeInstantCommand(parsed, executor = {}) {
   const isAr = Boolean(parsed?.isAr);
 
+  if (parsed.kind === 'demo_mouse') {
+    const res = typeof executor.demoMouse === 'function' ? await executor.demoMouse() : { ok: false };
+    return {
+      ok: Boolean(res?.ok),
+      tool: 'demo_virtual_mouse',
+      result: res,
+      speech: res?.ok
+        ? isAr
+          ? 'ده الماوس بتاعي يا ريس! بيتحرك بنعومة من غير ما يلمس الماوس بتاعك.'
+          : 'There you go Boss — that is my own animated virtual mouse moving independently.'
+        : res?.error || 'Could not run mouse demo.',
+    };
+  }
+
   if (parsed.kind === 'scroll') {
     const res = await executor.mouseScroll({ deltaY: parsed.deltaY });
     return {
@@ -158,6 +198,28 @@ export async function executeInstantCommand(parsed, executor = {}) {
             ? 'Scrolled down.'
             : 'Scrolled up.'
         : res?.error || 'Scroll failed.',
+    };
+  }
+
+  if (parsed.kind === 'window_action') {
+    const res =
+      typeof executor.windowAction === 'function'
+        ? await executor.windowAction(parsed.action)
+        : { ok: false, error: 'Window switching unavailable.' };
+    const appTitle = res?.app || res?.title || '';
+    return {
+      ok: Boolean(res?.ok),
+      tool: 'focus_window',
+      result: res,
+      speech: res?.ok
+        ? isAr
+          ? appTitle
+            ? `نقلت على ${appTitle}.`
+            : 'بدلت النافذة.'
+          : appTitle
+            ? `Switched to ${appTitle}.`
+            : 'Switched window.'
+        : res?.error || 'Could not switch window.',
     };
   }
 

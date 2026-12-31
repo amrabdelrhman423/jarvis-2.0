@@ -29,12 +29,13 @@
 
     let w = window.innerWidth;
     let h = window.innerHeight;
-    let dpr = Math.min(2, window.devicePixelRatio || 1);
+    // Keep transparent fullscreen DWM swapchain at 1x to minimize GPU fill-rate & VRAM
+    let dpr = 1;
 
     function resize() {
       w = window.innerWidth;
       h = window.innerHeight;
-      dpr = Math.min(2, window.devicePixelRatio || 1);
+      dpr = 1;
       canvas.width = Math.round(w * dpr);
       canvas.height = Math.round(h * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -42,18 +43,69 @@
     resize();
     window.addEventListener('resize', resize);
 
+    const FONT_TAG = '700 10px ui-monospace, SFMono-Regular, Menlo, monospace';
+    const FONT_MAIN = '600 13px "Segoe UI", system-ui, -apple-system, sans-serif';
+    const FONT_BUBBLE = '600 12.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+    const FONT_KEYCAP = '700 11.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+
     let rafId = null;
     let lastTs = 0;
 
-    // Virtual cursor state
-    let cursor = { x: w * 0.5, y: h * 0.5, alpha: 0, targetAlpha: 0, label: '', color: '#00ff88', spin: 0 };
-    let glide = null; // { points, elapsed, totalMs, from }
+    // Task persistence lock: while taskActive is true, Jarvis cursor NEVER fades out
+    let taskActive = false;
+    let idleHoldMs = 3000;
+    let cachedMeasureKey = '';
+    let cachedTagW = 0;
+    let cachedFullTextW = 0;
+
+    // Independent Jarvis virtual mouse state
+    let cursor = {
+      x: w * 0.5,
+      y: h * 0.5,
+      vx: 0,
+      vy: 0,
+      angle: 0,
+      alpha: 0,
+      targetAlpha: 0,
+      label: 'JARVIS',
+      text: '',
+      textAge: 0,
+      color: '#00ff88',
+      spin: 0,
+      pulsePhase: 0,
+      pillX: null,
+      pillY: null,
+    };
+
+    let glide = null; // { points, elapsed, totalMs, target, dragOrigin }
+    let typingBubble = null; // { fullText, age, duration, life }
+    const keyCaps = []; // { shortcut, x, y, life, offsetY }
     let lastActionAt = 0;
-    const trail = []; // { x, y, life }
+    const trail = []; // { x, y, life, color }
     const ripples = []; // { x, y, r, maxR, alpha, color }
     const sparks = []; // { x, y, vx, vy, life, color }
     const chevrons = []; // { x, y, dir, life }
     let scanAnim = null; // { progress }
+
+    // Camera Air-Gesture animation layers (60fps spring-interpolated)
+    let gestureHand = null; // { x, y, targetX, targetY, state, charge, targetCharge, color, label, text, seenAt }
+    const gestureTrail = []; // { x, y, life, color }
+    let gestureWindowBox = null; // { rect, targetRect, app, snapZone }
+    let gestureDual = null; // { h1, h2, delta, label, seenAt }
+    let gestureRadar = null; // { hands, pose, visible }
+    let gestureSwitcher = null; // { windows, activeIndex, smoothIndex, dir, life, rect }
+    let gestureGuide = null; // { life, maxLife, swipeMode, fistMode }
+    const gestureSwipes = []; // { dir, progress, label }
+    const gesturePulses = []; // { rect, label, text, color, life }
+
+    const HAND_BONES = [
+      [0, 1], [1, 2], [2, 3], [3, 4],
+      [0, 5], [5, 6], [6, 7], [7, 8],
+      [5, 9], [9, 10], [10, 11], [11, 12],
+      [9, 13], [13, 14], [14, 15], [15, 16],
+      [13, 17], [17, 18], [18, 19], [19, 20],
+      [0, 17],
+    ];
 
     function ensureLoop() {
       if (rafId !== null) return;
@@ -61,19 +113,67 @@
       rafId = requestAnimationFrame(tick);
     }
 
+    function setAnimatedCaption(label, text, color) {
+      if (label) cursor.label = String(label);
+      const nextText = String(text ?? '');
+      if (nextText !== cursor.text) {
+        cursor.text = nextText;
+        cursor.textAge = 0;
+      }
+      if (color) cursor.color = color;
+    }
+
+    function startTask(cmd) {
+      taskActive = true;
+      idleHoldMs = 3200;
+      cursor.targetAlpha = 1;
+      cursor.alpha = Math.max(cursor.alpha, 0.55);
+      setAnimatedCaption(cmd.label || 'JARVIS · ACTIVE', cmd.text || 'Starting task…', cmd.color || '#00e5ff');
+      lastActionAt = performance.now();
+      ensureLoop();
+    }
+
+    function setThinking(cmd) {
+      taskActive = true;
+      cursor.targetAlpha = 1;
+      cursor.alpha = Math.max(cursor.alpha, 0.85);
+      setAnimatedCaption(cmd.label || 'JARVIS · THINKING', cmd.text || 'Planning next step…', cmd.color || '#00e5ff');
+      lastActionAt = performance.now();
+      ensureLoop();
+    }
+
+    function endTask(cmd) {
+      taskActive = false;
+      idleHoldMs = Math.max(2800, Number(cmd.holdMs) || 3200);
+      cursor.targetAlpha = 1;
+      cursor.alpha = Math.max(cursor.alpha, 0.9);
+      setAnimatedCaption(cmd.label || 'JARVIS · DONE', cmd.text || 'Task complete ✓', cmd.color || '#00ff88');
+      ripples.push({ x: cursor.x, y: cursor.y, r: 8, maxR: 50, alpha: 0.9, color: '#00ff88' });
+      lastActionAt = performance.now();
+      ensureLoop();
+    }
+
     function startGlide(cmd) {
       const pts = Array.isArray(cmd.points) && cmd.points.length
         ? cmd.points
         : [{ x: cmd.to?.x ?? cursor.x, y: cmd.to?.y ?? cursor.y, delaySec: 0.25 }];
       const from = cmd.from || { x: cursor.x, y: cursor.y };
+      const allPts = [{ x: from.x, y: from.y, delaySec: 0 }, ...pts];
       const totalMs = Math.max(80, pts.reduce((acc, p) => acc + Math.max(8, (p.delaySec || 0.015) * 1000), 0));
-      glide = { points: pts, elapsed: 0, totalMs, from };
+      const target = cmd.to || pts[pts.length - 1];
+      glide = {
+        points: allPts,
+        elapsed: 0,
+        totalMs,
+        target,
+        dragOrigin: cmd.dragOrigin || null,
+      };
       cursor.x = from.x;
       cursor.y = from.y;
       cursor.targetAlpha = 1;
-      cursor.alpha = Math.max(cursor.alpha, 0.35);
-      cursor.label = cmd.label || 'JARVIS';
-      cursor.color = cmd.color || '#00ff88';
+      cursor.alpha = Math.max(cursor.alpha, 0.55);
+      idleHoldMs = 3000;
+      setAnimatedCaption(cmd.label || 'JARVIS · MOVE', cmd.text || 'Moving cursor…', cmd.color || '#00ff88');
       lastActionAt = performance.now();
       ensureLoop();
     }
@@ -87,17 +187,19 @@
       cursor.y = y;
       cursor.targetAlpha = 1;
       cursor.alpha = 1;
-      cursor.color = color;
-      cursor.label = cmd.doubleClick ? 'JARVIS · 2× CLICK' : isRight ? 'JARVIS · RIGHT CLICK' : 'JARVIS · CLICK';
+      glide = null;
+      idleHoldMs = 3000;
+      const label = cmd.doubleClick ? 'JARVIS · 2× CLICK' : isRight ? 'JARVIS · RIGHT CLICK' : 'JARVIS · CLICK';
+      setAnimatedCaption(label, cmd.text || cursor.text || 'Clicked ✓', color);
       lastActionAt = performance.now();
 
-      ripples.push({ x, y, r: 6, maxR: 54, alpha: 0.95, color });
+      ripples.push({ x, y, r: 6, maxR: 56, alpha: 0.96, color });
       if (cmd.doubleClick) {
-        ripples.push({ x, y, r: -8, maxR: 68, alpha: 0.85, color });
+        ripples.push({ x, y, r: -10, maxR: 70, alpha: 0.88, color });
       }
-      for (let i = 0; i < 12; i++) {
-        const a = (i / 12) * Math.PI * 2 + Math.random() * 0.3;
-        const speed = 45 + Math.random() * 90;
+      for (let i = 0; i < 10; i++) {
+        const a = (i / 10) * Math.PI * 2 + Math.random() * 0.3;
+        const speed = 48 + Math.random() * 88;
         sparks.push({ x, y, vx: Math.cos(a) * speed, vy: Math.sin(a) * speed, life: 1, color });
       }
       ensureLoop();
@@ -106,57 +208,183 @@
     function triggerScroll(cmd) {
       const x = cmd.x ?? cursor.x;
       const y = cmd.y ?? cursor.y;
+      const dir = String(cmd.direction || 'down').toLowerCase();
+      cursor.x = x;
+      cursor.y = y;
       cursor.targetAlpha = 1;
-      cursor.label = `JARVIS · SCROLL ${String(cmd.direction || 'down').toUpperCase()}`;
+      cursor.alpha = Math.max(cursor.alpha, 0.85);
+      idleHoldMs = 3000;
+      setAnimatedCaption(`JARVIS · SCROLL ${dir.toUpperCase()}`, cmd.text || `Scrolling page ${dir}…`, '#00ff88');
       lastActionAt = performance.now();
       for (let i = 0; i < 3; i++) {
-        chevrons.push({ x, y, dir: cmd.direction || 'down', life: 1 + i * 0.25 });
+        chevrons.push({ x, y, dir, life: 1 + i * 0.25 });
       }
       ensureLoop();
     }
 
-    function triggerScan() {
-      scanAnim = { progress: 0 };
+    function triggerType(cmd) {
+      const raw = String(cmd.text || '');
+      const display = cmd.masked
+        ? '•'.repeat(Math.min(12, Math.max(4, raw.length)))
+        : raw.replace(/\s+/g, ' ').slice(0, 42) + (raw.length > 42 ? '…' : '');
+      cursor.targetAlpha = 1;
+      cursor.alpha = Math.max(cursor.alpha, 0.9);
+      idleHoldMs = 3200;
+      setAnimatedCaption('JARVIS · TYPING', cmd.masked ? 'Typing secret…' : `Typing "${display}"`, '#00e5ff');
+      typingBubble = {
+        fullText: display,
+        age: 0,
+        duration: Math.min(1.3, Math.max(0.4, display.length * 0.032)),
+        life: 3.2,
+      };
+      lastActionAt = performance.now();
       ensureLoop();
     }
 
-    function drawJarvisPointer(x, y, alpha, spin, color, label) {
+    function triggerKey(cmd) {
+      const sig = String(cmd.shortcut || 'KEY').trim();
+      const x = cmd.x ?? cursor.x;
+      const y = cmd.y ?? cursor.y;
+      cursor.targetAlpha = 1;
+      cursor.alpha = Math.max(cursor.alpha, 0.85);
+      idleHoldMs = 2800;
+      setAnimatedCaption('JARVIS · SHORTCUT', `Pressed ${sig}`, '#00e5ff');
+      keyCaps.push({ shortcut: sig, x, y, life: 2.2, offsetY: 0 });
+      lastActionAt = performance.now();
+      ensureLoop();
+    }
+
+    function triggerStatus(cmd) {
+      cursor.targetAlpha = 1;
+      cursor.alpha = Math.max(cursor.alpha, 0.88);
+      idleHoldMs = 3000;
+      setAnimatedCaption(cmd.label || 'JARVIS · SKILL', cmd.text || 'Working…', cmd.color || '#00e5ff');
+      lastActionAt = performance.now();
+      ensureLoop();
+    }
+
+    function triggerScan(cmd) {
+      scanAnim = { progress: 0 };
+      cursor.targetAlpha = 1;
+      cursor.alpha = Math.max(cursor.alpha, 0.88);
+      setAnimatedCaption('JARVIS · VISION', cmd?.text || 'Looking at screen…', '#00e5ff');
+      lastActionAt = performance.now();
+      ensureLoop();
+    }
+
+    // Smooth, crisp, readable typewriter reveal (~30 chars/sec) without unreadable block jitter
+    function getReadableReveal(str, ageSec) {
+      if (!str) return '';
+      const charsPerSec = 30;
+      const revealedCount = Math.min(str.length, Math.floor(ageSec * charsPerSec) + 2);
+      const visible = str.slice(0, revealedCount);
+      const showCaret = revealedCount < str.length || (taskActive && Math.floor(ageSec * 2.4) % 2 === 0);
+      return showCaret ? visible + '▌' : visible;
+    }
+
+    function measureCaptionSizes(label, fullText) {
+      const key = `${label}\u0000${fullText}`;
+      if (key === cachedMeasureKey) return;
+      cachedMeasureKey = key;
+      ctx.font = FONT_TAG;
+      cachedTagW = label ? ctx.measureText(label).width : 0;
+      ctx.font = FONT_MAIN;
+      cachedFullTextW = fullText ? ctx.measureText(fullText + '▌').width : 0;
+    }
+
+    function drawTargetReticle(tx, ty, progress, color, alpha) {
+      if (alpha <= 0.05) return;
+      const spread = 24 - Math.min(1, progress) * 14;
+      const arm = 7;
+      ctx.save();
+      ctx.globalAlpha = alpha * 0.85;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.6;
+      const corners = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
+      for (let i = 0; i < 4; i++) {
+        const sx = corners[i][0];
+        const sy = corners[i][1];
+        const cx = tx + sx * spread;
+        const cy = ty + sy * spread;
+        ctx.beginPath();
+        ctx.moveTo(cx - sx * arm, cy);
+        ctx.lineTo(cx, cy);
+        ctx.lineTo(cx, cy - sy * arm);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    function drawTrailPath() {
+      if (trail.length < 2) return;
+      const color = trail[trail.length - 1].color || '#00ff88';
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+
+      // Fast 2-pass glowing comet tail (zero shadowBlur inside loop)
+      ctx.strokeStyle = color;
+      ctx.globalAlpha = 0.22;
+      ctx.lineWidth = 7;
+      ctx.beginPath();
+      ctx.moveTo(trail[0].x, trail[0].y);
+      for (let i = 1; i < trail.length; i++) {
+        ctx.lineTo(trail[i].x, trail[i].y);
+      }
+      ctx.stroke();
+
+      ctx.globalAlpha = 0.72;
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.moveTo(trail[0].x, trail[0].y);
+      for (let i = 1; i < trail.length; i++) {
+        ctx.lineTo(trail[i].x, trail[i].y);
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    function drawJarvisPointer(x, y, alpha, spin, angle, color, label, text, textAge) {
       if (alpha <= 0.02) return;
       ctx.save();
       ctx.globalAlpha = alpha;
+
+      // Living breathing ring while task is active and cursor is parked thinking
+      const ringR = taskActive && !glide ? 15 + Math.sin(cursor.pulsePhase * 4.5) * 2.5 : 15;
 
       // Rotating mini arc-reactor halo behind pointer tip
       ctx.save();
       ctx.translate(x, y);
       ctx.rotate(spin);
       ctx.strokeStyle = color;
-      ctx.lineWidth = 1.6;
-      ctx.shadowColor = color;
-      ctx.shadowBlur = 12;
+      ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.arc(0, 0, 14, 0, Math.PI * 1.15);
+      ctx.arc(0, 0, ringR, 0, Math.PI * 1.15);
       ctx.stroke();
       ctx.beginPath();
-      ctx.arc(0, 0, 14, Math.PI * 1.35, Math.PI * 1.85);
+      ctx.arc(0, 0, ringR, Math.PI * 1.35, Math.PI * 1.85);
       ctx.stroke();
       ctx.restore();
 
-      // Core glowing dot right on exact click target
-      ctx.fillStyle = '#eafff5';
-      ctx.shadowColor = color;
-      ctx.shadowBlur = 14;
+      // Core glowing dot right on exact target
+      ctx.fillStyle = color;
+      ctx.globalAlpha = alpha * 0.35;
       ctx.beginPath();
-      ctx.arc(x, y, 3.2, 0, Math.PI * 2);
+      ctx.arc(x, y, 7, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = '#eafff5';
+      ctx.beginPath();
+      ctx.arc(x, y, 3.4, 0, Math.PI * 2);
       ctx.fill();
 
-      // Sleek holographic arrow pointer
+      // Sleek holographic arrow pointer with gentle velocity bank tilt
       ctx.save();
       ctx.translate(x, y);
-      ctx.fillStyle = 'rgba(2, 18, 12, 0.88)';
+      ctx.rotate(angle);
+      ctx.fillStyle = 'rgba(2, 18, 12, 0.92)';
       ctx.strokeStyle = color;
       ctx.lineWidth = 2;
-      ctx.shadowColor = color;
-      ctx.shadowBlur = 16;
       ctx.beginPath();
       ctx.moveTo(0, 0);
       ctx.lineTo(0, 22);
@@ -170,24 +398,689 @@
       ctx.stroke();
       ctx.restore();
 
-      // Floating status pill
-      if (label) {
-        ctx.font = '600 10px ui-monospace, SFMono-Regular, Menlo, monospace';
-        const tw = ctx.measureText(label).width;
-        const px = Math.min(w - tw - 22, x + 20);
-        const py = Math.max(18, y + 18);
-        ctx.fillStyle = 'rgba(2, 14, 10, 0.82)';
+      // High-contrast, comfortably readable animated text card next to cursor
+      const animLine = getReadableReveal(text, textAge);
+      if (label || animLine) {
+        measureCaptionSizes(label, text);
+        const boxW = Math.max(152, Math.min(380, Math.max(cachedTagW, cachedFullTextW) + 32));
+        const boxH = text ? 46 : 26;
+
+        const targetPx = x + 26 + boxW > w - 12 ? Math.max(12, x - boxW - 18) : x + 24;
+        const targetPy = y + 22 + boxH > h - 12 ? Math.max(12, y - boxH - 14) : y + 18;
+        if (cursor.pillX === null) {
+          cursor.pillX = targetPx;
+          cursor.pillY = targetPy;
+        } else {
+          cursor.pillX += (targetPx - cursor.pillX) * 0.25;
+          cursor.pillY += (targetPy - cursor.pillY) * 0.25;
+        }
+        const px = cursor.pillX;
+        const py = cursor.pillY;
+
+        // Subtle connector hairline
         ctx.strokeStyle = color;
+        ctx.globalAlpha = alpha * 0.45;
         ctx.lineWidth = 1;
-        ctx.shadowBlur = 0;
         ctx.beginPath();
-        ctx.roundRect(px, py, tw + 14, 20, 4);
+        ctx.moveTo(x + 8, y + 10);
+        ctx.lineTo(px, py + 10);
+        ctx.stroke();
+        ctx.globalAlpha = alpha;
+
+        // High-contrast obsidian card
+        ctx.fillStyle = 'rgba(2, 12, 10, 0.93)';
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.25;
+        ctx.beginPath();
+        ctx.roundRect(px, py, boxW, boxH, 7);
         ctx.fill();
         ctx.stroke();
-        ctx.fillStyle = '#d9ffec';
-        ctx.fillText(label, px + 7, py + 13.5);
+
+        // Left glowing accent strip
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.roundRect(px + 2, py + 4, 3.5, boxH - 8, 2);
+        ctx.fill();
+
+        if (label) {
+          ctx.font = FONT_TAG;
+          ctx.fillStyle = color;
+          ctx.fillText(label, px + 13, py + 15);
+        }
+        if (animLine) {
+          ctx.font = FONT_MAIN;
+          ctx.fillStyle = '#f2fff9';
+          ctx.fillText(animLine, px + 13, py + 34, boxW - 22);
+        }
       }
 
+      ctx.restore();
+    }
+
+    function drawTypingBubble(dt) {
+      if (!typingBubble) return;
+      typingBubble.age += dt;
+      typingBubble.life -= dt;
+      if (typingBubble.life <= 0) {
+        typingBubble = null;
+        return;
+      }
+      const alpha = Math.min(1, typingBubble.life * 1.8);
+      const count = Math.min(
+        typingBubble.fullText.length,
+        Math.max(1, Math.floor((typingBubble.age / typingBubble.duration) * typingBubble.fullText.length)),
+      );
+      const shown = typingBubble.fullText.slice(0, count) + (count < typingBubble.fullText.length ? '▌' : '');
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.font = FONT_BUBBLE;
+      const tw = ctx.measureText(shown).width;
+      const bw = Math.min(340, tw + 26);
+      const bx = Math.min(w - bw - 12, Math.max(12, cursor.x + 24));
+      const by = Math.max(12, cursor.y - 40);
+      ctx.fillStyle = 'rgba(3, 20, 30, 0.93)';
+      ctx.strokeStyle = '#00e5ff';
+      ctx.lineWidth = 1.25;
+      ctx.beginPath();
+      ctx.roundRect(bx, by, bw, 28, 6);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#d4fbff';
+      ctx.fillText(shown, bx + 12, by + 18, bw - 20);
+      ctx.restore();
+    }
+
+    function drawKeyCaps(dt) {
+      for (let i = keyCaps.length - 1; i >= 0; i--) {
+        const k = keyCaps[i];
+        k.life -= dt;
+        k.offsetY -= dt * 16;
+        if (k.life <= 0) {
+          keyCaps.splice(i, 1);
+          continue;
+        }
+        const a = Math.min(1, k.life * 1.4);
+        ctx.save();
+        ctx.globalAlpha = a;
+        ctx.font = FONT_KEYCAP;
+        const tw = ctx.measureText(k.shortcut).width;
+        const bw = tw + 20;
+        const bx = Math.min(w - bw - 12, Math.max(12, k.x - bw * 0.5));
+        const by = Math.max(14, k.y - 34 + k.offsetY);
+        ctx.fillStyle = 'rgba(2, 20, 28, 0.93)';
+        ctx.strokeStyle = '#00e5ff';
+        ctx.lineWidth = 1.3;
+        ctx.beginPath();
+        ctx.roundRect(bx, by, bw, 25, 5);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#e6fcff';
+        ctx.fillText(k.shortcut, bx + 10, by + 16.5);
+        ctx.restore();
+      }
+    }
+
+    function drawGestureWindowBox(dt) {
+      if (!gestureWindowBox || !gestureWindowBox.rect) return;
+      if (gestureWindowBox.targetRect) {
+        // Tight lockstep tracking with the 60fps Win32 window follower
+        const k = 1 - Math.exp(-42 * dt);
+        const r = gestureWindowBox.rect;
+        const tr = gestureWindowBox.targetRect;
+        r.x += (tr.x - r.x) * k;
+        r.y += (tr.y - r.y) * k;
+        r.width += (tr.width - r.width) * k;
+        r.height += (tr.height - r.height) * k;
+      }
+      const r = gestureWindowBox.rect;
+      const snap = gestureWindowBox.snapZone;
+      const freezing = Boolean(gestureWindowBox.freezing);
+      ctx.save();
+
+      // Magnetic edge snap preview ghost zone with clear release banner
+      if (snap) {
+        let sx = 0; let sy = 0; let sw = w * 0.5; let sh = h;
+        let snapText = 'RELEASE TO SNAP LEFT';
+        if (snap === 'snap_right') { sx = w * 0.5; snapText = 'RELEASE TO SNAP RIGHT'; }
+        else if (snap === 'maximize') { sx = 8; sy = 8; sw = w - 16; sh = h - 16; snapText = 'RELEASE TO MAXIMIZE'; }
+        ctx.fillStyle = 'rgba(0, 255, 136, 0.13)';
+        ctx.strokeStyle = 'rgba(0, 255, 136, 0.85)';
+        ctx.lineWidth = 2.4;
+        ctx.setLineDash([12, 6]);
+        ctx.beginPath();
+        ctx.roundRect(sx + 8, sy + 8, sw - 16, sh - 16, 12);
+        ctx.fill();
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        ctx.font = '700 12px ui-monospace, SFMono-Regular, Menlo, monospace';
+        const stw = ctx.measureText(snapText).width;
+        const pbx = sx + sw * 0.5 - stw * 0.5 - 14;
+        const pby = sy + 22;
+        ctx.fillStyle = 'rgba(2, 18, 14, 0.92)';
+        ctx.strokeStyle = '#00ff88';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.roundRect(pbx, pby, stw + 28, 28, 7);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#c8ffe6';
+        ctx.fillText(snapText, pbx + 14, pby + 18);
+      }
+
+      // Glowing corner brackets hugging the moving window
+      const color = snap ? '#00ff88' : freezing ? '#7ef7ff' : '#00e5ff';
+      const arm = 28;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 3;
+      const x1 = r.x; const y1 = r.y;
+      const x2 = r.x + r.width; const y2 = r.y + r.height;
+      ctx.fillStyle = snap ? 'rgba(0, 255, 136, 0.06)' : 'rgba(0, 229, 255, 0.05)';
+      ctx.fillRect(x1, y1, r.width, r.height);
+
+      const corners = [
+        [x1, y1, 1, 1],
+        [x2, y1, -1, 1],
+        [x1, y2, 1, -1],
+        [x2, y2, -1, -1],
+      ];
+      for (let i = 0; i < 4; i++) {
+        const [cx, cy, dx, dy] = corners[i];
+        ctx.beginPath();
+        ctx.moveTo(cx + dx * arm, cy);
+        ctx.lineTo(cx, cy);
+        ctx.lineTo(cx, cy + dy * arm);
+        ctx.stroke();
+      }
+
+      // Sleek moving window badge hugging the top-left of the grabbed window
+      if (gestureWindowBox.app) {
+        const badge = freezing
+          ? `${gestureWindowBox.app.toUpperCase()} · READY TO DROP`
+          : `${gestureWindowBox.app.toUpperCase()} · MOVING`;
+        ctx.font = FONT_TAG;
+        const bw = ctx.measureText(badge).width + 20;
+        const bx = Math.max(12, Math.min(w - bw - 12, x1 + 10));
+        const by = Math.max(12, y1 - 28);
+        ctx.fillStyle = 'rgba(2, 14, 18, 0.9)';
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.roundRect(bx, by, bw, 22, 5);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#e8fff7';
+        ctx.fillText(badge, bx + 10, by + 14.5);
+      }
+      ctx.restore();
+    }
+
+    function drawGestureHand(ts, dt) {
+      for (let i = gestureTrail.length - 1; i >= 0; i--) {
+        gestureTrail[i].life -= dt * 4.5;
+        if (gestureTrail[i].life <= 0) gestureTrail.splice(i, 1);
+      }
+      if (gestureTrail.length >= 2) {
+        ctx.save();
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.strokeStyle = gestureTrail[gestureTrail.length - 1].color || '#00e5ff';
+        ctx.globalAlpha = 0.45;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(gestureTrail[0].x, gestureTrail[0].y);
+        for (let i = 1; i < gestureTrail.length; i++) {
+          ctx.lineTo(gestureTrail[i].x, gestureTrail[i].y);
+        }
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      if (!gestureHand) return;
+      if (ts - gestureHand.seenAt > 900) {
+        gestureHand = null;
+        return;
+      }
+      const kPos = 1 - Math.exp(-26 * dt);
+      gestureHand.x += (gestureHand.targetX - gestureHand.x) * kPos;
+      gestureHand.y += (gestureHand.targetY - gestureHand.y) * kPos;
+      gestureHand.charge += (gestureHand.targetCharge - gestureHand.charge) * Math.min(1, dt * 18);
+
+      if (gestureHand.state === 'grab') {
+        gestureTrail.push({ x: gestureHand.x, y: gestureHand.y, life: 1, color: gestureHand.color });
+        if (gestureTrail.length > 14) gestureTrail.shift();
+      }
+
+      const { x, y, state, charge, color, label, text } = gestureHand;
+      ctx.save();
+
+      // Precision Air Pointer crosshair (☝️), Magnetic Click-Lock ring, & Tap-Lock ring
+      if (state === 'point' || state === 'point_tap' || state === 'click_lock') {
+        const isTap = state === 'point_tap';
+        const isLock = state === 'click_lock';
+        const pr = isTap ? 7 : isLock ? 13 : 11;
+        ctx.strokeStyle = isTap || isLock ? '#00ff88' : color;
+        ctx.lineWidth = isTap ? 2.4 : isLock ? 2.2 : 1.8;
+        ctx.globalAlpha = 0.95;
+        ctx.beginPath();
+        ctx.arc(x, y, pr, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Outer magnetic lock ring so you see aim is still pinned on the file for Tap 2 (Double-Click)
+        if (isLock) {
+          ctx.strokeStyle = 'rgba(0, 255, 136, 0.55)';
+          ctx.lineWidth = 1.4;
+          ctx.setLineDash([4, 4]);
+          ctx.beginPath();
+          ctx.arc(x, y, pr + 6, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+
+        // 4 razor-sharp targeting hairline ticks
+        for (let a = 0; a < 4; a++) {
+          const ang = a * (Math.PI * 0.5);
+          ctx.beginPath();
+          ctx.moveTo(x + Math.cos(ang) * (pr - 2.5), y + Math.sin(ang) * (pr - 2.5));
+          ctx.lineTo(x + Math.cos(ang) * (pr + (isTap ? 4 : 6)), y + Math.sin(ang) * (pr + (isTap ? 4 : 6)));
+          ctx.stroke();
+        }
+        // Bright pinpoint center pixel
+        ctx.fillStyle = isTap || isLock ? '#00ff88' : '#ffffff';
+        ctx.beginPath();
+        ctx.arc(x, y, isTap ? 3.2 : 2.5, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        // Outer holographic air-hand halo (contracts smoothly on grab lock-in)
+        const r = state === 'grab' ? 16 : state === 'locking' ? 22 - charge * 6 : 21;
+        ctx.strokeStyle = color;
+        ctx.lineWidth = state === 'grab' ? 2.6 : 2;
+        ctx.globalAlpha = 0.88;
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Grip-lock crosshairs while actively moving a window
+        if (state === 'grab') {
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 2;
+          for (let a = 0; a < 4; a++) {
+            const ang = a * (Math.PI * 0.5);
+            ctx.beginPath();
+            ctx.moveTo(x + Math.cos(ang) * (r + 3), y + Math.sin(ang) * (r + 3));
+            ctx.lineTo(x + Math.cos(ang) * (r + 9), y + Math.sin(ang) * (r + 9));
+            ctx.stroke();
+          }
+        }
+
+        // Radial charge arc for Fist-to-Close, Palm-to-Open, or Pinch-Locking
+        if (charge > 0.02) {
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 4.2;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.arc(x, y, r + 8, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.min(1, charge));
+          ctx.stroke();
+        }
+
+        // Inner center dot
+        ctx.fillStyle = '#eafff5';
+        ctx.beginPath();
+        ctx.arc(x, y, state === 'grab' ? 5 : 3.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Readable status card when charging or actively moving/scrolling
+      if (text) {
+        ctx.font = FONT_MAIN;
+        const tw = ctx.measureText(text).width;
+        const bw = Math.max(150, Math.min(340, tw + 30));
+        const bh = 44;
+        const bx = x + 30 + bw > w - 12 ? Math.max(12, x - bw - 26) : x + 30;
+        const by = y + 20 + bh > h - 12 ? Math.max(12, y - bh - 18) : y - 16;
+        ctx.fillStyle = 'rgba(2, 12, 10, 0.92)';
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.25;
+        ctx.beginPath();
+        ctx.roundRect(bx, by, bw, bh, 7);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.roundRect(bx + 2, by + 4, 3.5, bh - 8, 2);
+        ctx.fill();
+        ctx.font = FONT_TAG;
+        ctx.fillText(label || 'AIR GESTURE', bx + 13, by + 15);
+        ctx.font = FONT_MAIN;
+        ctx.fillStyle = '#f2fff9';
+        ctx.fillText(text, bx + 13, by + 33, bw - 22);
+      }
+
+      ctx.restore();
+    }
+
+    function drawGestureSwipes(dt) {
+      for (let i = gestureSwipes.length - 1; i >= 0; i--) {
+        const sw = gestureSwipes[i];
+        sw.progress += dt * 2.1;
+        if (sw.progress >= 1) {
+          gestureSwipes.splice(i, 1);
+          continue;
+        }
+        const alpha = Math.sin(sw.progress * Math.PI);
+        const xPos = sw.dir === 'right' ? sw.progress * w : (1 - sw.progress) * w;
+        ctx.save();
+        ctx.globalAlpha = alpha * 0.65;
+        const grad = ctx.createLinearGradient(xPos - 90, 0, xPos + 90, 0);
+        grad.addColorStop(0, 'rgba(0, 229, 255, 0)');
+        grad.addColorStop(0.5, 'rgba(0, 229, 255, 0.55)');
+        grad.addColorStop(1, 'rgba(0, 229, 255, 0)');
+        ctx.fillStyle = grad;
+        ctx.fillRect(xPos - 90, 0, 180, h);
+
+        if (!gestureSwitcher) {
+          ctx.globalAlpha = alpha;
+          ctx.font = '700 18px ui-monospace, SFMono-Regular, Menlo, monospace';
+          const lbl = sw.label || (sw.dir === 'right' ? 'NEXT WINDOW →' : '← PREVIOUS WINDOW');
+          const tw = ctx.measureText(lbl).width;
+          const bx = w * 0.5 - tw * 0.5 - 16;
+          const by = h * 0.14;
+          ctx.fillStyle = 'rgba(2, 16, 22, 0.9)';
+          ctx.strokeStyle = '#00e5ff';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.roundRect(bx, by, tw + 32, 38, 8);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = '#d4fbff';
+          ctx.fillText(lbl, bx + 16, by + 25);
+        }
+        ctx.restore();
+      }
+    }
+
+    function drawGestureDual(ts) {
+      if (!gestureDual) return;
+      if (ts - gestureDual.seenAt > 450) {
+        gestureDual = null;
+        return;
+      }
+      const { h1, h2, label } = gestureDual;
+      ctx.save();
+      ctx.strokeStyle = '#00e5ff';
+      ctx.lineWidth = 2.6;
+      ctx.setLineDash([8, 6]);
+      ctx.beginPath();
+      ctx.moveTo(h1.x, h1.y);
+      ctx.lineTo(h2.x, h2.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      for (const pt of [h1, h2]) {
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, 16, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      if (label) {
+        const mx = (h1.x + h2.x) * 0.5;
+        const my = (h1.y + h2.y) * 0.5 - 24;
+        ctx.font = FONT_TAG;
+        const tw = ctx.measureText(label).width;
+        ctx.fillStyle = 'rgba(2, 16, 22, 0.9)';
+        ctx.beginPath();
+        ctx.roundRect(mx - tw * 0.5 - 10, my - 14, tw + 20, 22, 5);
+        ctx.fill();
+        ctx.fillStyle = '#bff8ff';
+        ctx.fillText(label, mx - tw * 0.5, my + 1);
+      }
+      ctx.restore();
+    }
+
+    function drawGesturePulses(dt) {
+      for (let i = gesturePulses.length - 1; i >= 0; i--) {
+        const p = gesturePulses[i];
+        p.life -= dt * 0.72;
+        if (p.life <= 0) {
+          gesturePulses.splice(i, 1);
+          continue;
+        }
+        const a = Math.min(1, p.life * 1.4);
+        ctx.save();
+        ctx.globalAlpha = a;
+        if (p.rect && p.rect.width > 40 && p.rect.height > 40) {
+          const pad = (1 - a) * 18;
+          ctx.strokeStyle = p.color;
+          ctx.lineWidth = 2.5;
+          ctx.beginPath();
+          ctx.roundRect(p.rect.x - pad, p.rect.y - pad, p.rect.width + pad * 2, p.rect.height + pad * 2, 8);
+          ctx.stroke();
+        }
+        if (p.text) {
+          ctx.font = FONT_MAIN;
+          const tw = ctx.measureText(p.text).width;
+          const bw = Math.max(180, tw + 34);
+          const bx = w * 0.5 - bw * 0.5;
+          const by = h * 0.08;
+          ctx.fillStyle = 'rgba(2, 12, 10, 0.92)';
+          ctx.strokeStyle = p.color;
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          ctx.roundRect(bx, by, bw, 44, 8);
+          ctx.fill();
+          ctx.stroke();
+          ctx.font = FONT_TAG;
+          ctx.fillStyle = p.color;
+          ctx.fillText(p.label || 'AIR GESTURE', bx + 14, by + 15);
+          ctx.font = FONT_MAIN;
+          ctx.fillStyle = '#f2fff9';
+          ctx.fillText(p.text, bx + 14, by + 34);
+        }
+        ctx.restore();
+      }
+    }
+
+    function drawGestureSwitcher(dt) {
+      if (!gestureSwitcher || !Array.isArray(gestureSwitcher.windows) || !gestureSwitcher.windows.length) return;
+      gestureSwitcher.life -= dt;
+      if (gestureSwitcher.life <= 0) {
+        gestureSwitcher = null;
+        return;
+      }
+      const alpha = Math.min(1, gestureSwitcher.life * 2.2);
+      const wins = gestureSwitcher.windows.slice(0, 7);
+      const targetIdx = Math.max(0, Math.min(wins.length - 1, gestureSwitcher.activeIndex || 0));
+      if (typeof gestureSwitcher.smoothIndex !== 'number') {
+        gestureSwitcher.smoothIndex = targetIdx;
+      } else {
+        gestureSwitcher.smoothIndex += (targetIdx - gestureSwitcher.smoothIndex) * Math.min(1, dt * 16);
+      }
+
+      ctx.save();
+      ctx.globalAlpha = alpha;
+
+      // Highlight newly focused window outline briefly
+      if (gestureSwitcher.rect && gestureSwitcher.rect.width > 40 && gestureSwitcher.life > 1.7) {
+        const r = gestureSwitcher.rect;
+        const flashA = Math.min(1, (gestureSwitcher.life - 1.7) * 1.4);
+        ctx.save();
+        ctx.globalAlpha = flashA * 0.8;
+        ctx.strokeStyle = '#00ff88';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.roundRect(r.x + 2, r.y + 2, r.width - 4, r.height - 4, 8);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Sleek holographic carousel dock across top-center
+      const cardW = 148;
+      const cardH = 54;
+      const gap = 10;
+      const padX = 16;
+      const dockW = Math.min(w - 32, wins.length * cardW + (wins.length - 1) * gap + padX * 2);
+      const actualCardW = (dockW - padX * 2 - (wins.length - 1) * gap) / wins.length;
+      const dockH = 92;
+      const dx = (w - dockW) * 0.5;
+      const dy = 26;
+
+      ctx.fillStyle = 'rgba(2, 12, 16, 0.92)';
+      ctx.strokeStyle = '#00e5ff';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.roundRect(dx, dy, dockW, dockH, 12);
+      ctx.fill();
+      ctx.stroke();
+
+      // Header bar inside dock
+      ctx.font = FONT_TAG;
+      ctx.fillStyle = '#00e5ff';
+      ctx.fillText('AIR GESTURE · WINDOW SWITCHER', dx + padX, dy + 17);
+      const hint = '← SWIPE LEFT · SWIPE RIGHT →';
+      const hintW = ctx.measureText(hint).width;
+      ctx.fillStyle = '#7cd7c4';
+      ctx.fillText(hint, dx + dockW - padX - hintW, dy + 17);
+
+      // Animated sliding highlight pill behind the active window card
+      const hiX = dx + padX + gestureSwitcher.smoothIndex * (actualCardW + gap);
+      const cardY = dy + 26;
+      ctx.fillStyle = 'rgba(0, 255, 136, 0.16)';
+      ctx.strokeStyle = '#00ff88';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(hiX - 2, cardY - 2, actualCardW + 4, cardH + 4, 9);
+      ctx.fill();
+      ctx.stroke();
+
+      for (let i = 0; i < wins.length; i++) {
+        const winItem = wins[i];
+        const cx = dx + padX + i * (actualCardW + gap);
+        const isActive = i === targetIdx;
+        ctx.fillStyle = isActive ? 'rgba(0, 38, 28, 0.85)' : 'rgba(6, 20, 24, 0.78)';
+        ctx.strokeStyle = isActive ? 'rgba(0, 255, 136, 0.65)' : 'rgba(120, 200, 190, 0.22)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.roundRect(cx, cardY, actualCardW, cardH, 7);
+        ctx.fill();
+        ctx.stroke();
+
+        // Index badge + App name
+        const appName = String(winItem.app || 'Window').slice(0, 16);
+        const rawTitle = String(winItem.title || '').replace(/\s+/g, ' ').trim();
+        const shortTitle = rawTitle.length > 20 ? rawTitle.slice(0, 19) + '…' : rawTitle;
+
+        ctx.font = FONT_TAG;
+        ctx.fillStyle = isActive ? '#00ff88' : '#79b8c8';
+        ctx.fillText(`${i + 1} · ${appName.toUpperCase()}`, cx + 9, cardY + 18, actualCardW - 18);
+
+        ctx.font = '500 11.5px "Segoe UI", system-ui, -apple-system, sans-serif';
+        ctx.fillStyle = isActive ? '#f2fff9' : '#9eb8b4';
+        ctx.fillText(shortTitle || appName, cx + 9, cardY + 38, actualCardW - 18);
+      }
+
+      ctx.restore();
+    }
+
+    function drawGestureGuide(dt) {
+      if (!gestureGuide) return;
+      gestureGuide.life -= dt;
+      if (gestureGuide.life <= 0) {
+        gestureGuide = null;
+        return;
+      }
+      const alpha = Math.min(1, gestureGuide.life * 1.6);
+      const items = [
+        { k: '☝️ POINT + TAP', v: 'Click · 2× Double-Click', accent: '#00e5ff' },
+        { k: '← SWIPE →', v: gestureGuide.swipeMode === 'desktops' ? 'Switch Desktops' : 'Switch Windows', accent: '#00e5ff' },
+        { k: 'PINCH + MOVE', v: 'Drag & Edge Snap', accent: '#00ff88' },
+        { k: 'OPEN PALM', v: 'Open / Restore', accent: '#00ff88' },
+        { k: 'FIST HOLD', v: gestureGuide.fistMode === 'minimize' ? 'Minimize' : 'Close Window', accent: '#f59e0b' },
+      ];
+      const barW = Math.min(w - 40, 880);
+      const barH = 56;
+      const bx = (w - barW) * 0.5;
+      const by = h - barH - 26;
+      const cellW = (barW - 24) / items.length;
+
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = 'rgba(2, 12, 14, 0.92)';
+      ctx.strokeStyle = 'rgba(0, 229, 255, 0.6)';
+      ctx.lineWidth = 1.25;
+      ctx.beginPath();
+      ctx.roundRect(bx, by, barW, barH, 10);
+      ctx.fill();
+      ctx.stroke();
+
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        const cx = bx + 12 + i * cellW;
+        if (i > 0) {
+          ctx.strokeStyle = 'rgba(0, 255, 136, 0.16)';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(cx - 4, by + 10);
+          ctx.lineTo(cx - 4, by + barH - 10);
+          ctx.stroke();
+        }
+        ctx.font = FONT_TAG;
+        ctx.fillStyle = it.accent;
+        ctx.fillText(it.k, cx + 6, by + 22, cellW - 12);
+        ctx.font = '600 12px "Segoe UI", system-ui, -apple-system, sans-serif';
+        ctx.fillStyle = '#eafff5';
+        ctx.fillText(it.v, cx + 6, by + 41, cellW - 12);
+      }
+      ctx.restore();
+    }
+
+    function drawGestureRadar() {
+      if (!gestureRadar || !gestureRadar.visible) return;
+      const rw = 168;
+      const rh = 114;
+      const rx = w - rw - 18;
+      const ry = h - rh - 54;
+      ctx.save();
+      ctx.fillStyle = 'rgba(2, 14, 12, 0.84)';
+      ctx.strokeStyle = gestureRadar.hands.length ? '#00ff88' : 'rgba(0, 255, 136, 0.35)';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.roundRect(rx, ry, rw, rh, 8);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.font = FONT_TAG;
+      ctx.fillStyle = gestureRadar.hands.length ? '#00ff88' : '#7aa894';
+      const poseLbl = gestureRadar.hands.length ? `HAND RADAR · ${String(gestureRadar.pose || 'TRACK').toUpperCase()}` : 'HAND RADAR · READY';
+      ctx.fillText(poseLbl, rx + 9, ry + 15);
+
+      for (const lms of gestureRadar.hands) {
+        if (!Array.isArray(lms) || lms.length < 21) continue;
+        // Single batched stroke for all 21 hand bones (minimal GPU draw calls)
+        ctx.strokeStyle = '#00e5ff';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        for (let b = 0; b < HAND_BONES.length; b++) {
+          const p0 = lms[HAND_BONES[b][0]];
+          const p1 = lms[HAND_BONES[b][1]];
+          const x0 = Array.isArray(p0) ? p0[0] : p0.x;
+          const y0 = Array.isArray(p0) ? p0[1] : p0.y;
+          const x1 = Array.isArray(p1) ? p1[0] : p1.x;
+          const y1 = Array.isArray(p1) ? p1[1] : p1.y;
+          ctx.moveTo(rx + 10 + x0 * (rw - 20), ry + 22 + y0 * (rh - 30));
+          ctx.lineTo(rx + 10 + x1 * (rw - 20), ry + 22 + y1 * (rh - 30));
+        }
+        ctx.stroke();
+        ctx.fillStyle = '#a8ffd6';
+        ctx.beginPath();
+        for (let j = 0; j < 21; j++) {
+          const p = lms[j];
+          const px = rx + 10 + (Array.isArray(p) ? p[0] : p.x) * (rw - 20);
+          const py = ry + 22 + (Array.isArray(p) ? p[1] : p.y) * (rh - 30);
+          const rad = j % 4 === 0 && j > 0 ? 2.4 : 1.5;
+          ctx.moveTo(px + rad, py);
+          ctx.arc(px, py, rad, 0, Math.PI * 2);
+        }
+        ctx.fill();
+      }
       ctx.restore();
     }
 
@@ -198,52 +1091,76 @@
 
       ctx.clearRect(0, 0, w, h);
 
-      // Update glide trajectory
+      // Update sub-frame interpolated glide trajectory
+      let glideRatio = 1;
       if (glide) {
         glide.elapsed += dt * 1000;
-        const ratio = Math.min(1, glide.elapsed / glide.totalMs);
-        const idx = Math.min(glide.points.length - 1, Math.floor(ratio * glide.points.length));
-        const pt = glide.points[idx];
-        cursor.x = pt.x;
-        cursor.y = pt.y;
+        glideRatio = Math.min(1, glide.elapsed / glide.totalMs);
+        const fIdx = glideRatio * (glide.points.length - 1);
+        const i0 = Math.min(glide.points.length - 1, Math.floor(fIdx));
+        const i1 = Math.min(glide.points.length - 1, i0 + 1);
+        const frac = fIdx - i0;
+        const nx = glide.points[i0].x + (glide.points[i1].x - glide.points[i0].x) * frac;
+        const ny = glide.points[i0].y + (glide.points[i1].y - glide.points[i0].y) * frac;
+        cursor.vx = (nx - cursor.x) / Math.max(0.001, dt);
+        cursor.vy = (ny - cursor.y) / Math.max(0.001, dt);
+        cursor.x = nx;
+        cursor.y = ny;
+
+        const targetAngle = Math.max(-0.22, Math.min(0.22, cursor.vx * 0.00016));
+        cursor.angle += (targetAngle - cursor.angle) * Math.min(1, dt * 12);
+
         trail.push({ x: cursor.x, y: cursor.y, life: 1, color: cursor.color });
+        if (trail.length > 26) trail.shift();
         lastActionAt = ts;
-        if (ratio >= 1) {
+
+        if (glide.dragOrigin) {
+          ctx.save();
+          ctx.strokeStyle = cursor.color;
+          ctx.globalAlpha = 0.78;
+          ctx.lineWidth = 2;
+          ctx.setLineDash([6, 5]);
+          ctx.lineDashOffset = -ts * 0.06;
+          ctx.beginPath();
+          ctx.moveTo(glide.dragOrigin.x, glide.dragOrigin.y);
+          ctx.lineTo(cursor.x, cursor.y);
+          ctx.stroke();
+          ctx.restore();
+        } else if (glide.target) {
+          drawTargetReticle(glide.target.x, glide.target.y, glideRatio, cursor.color, cursor.alpha);
+        }
+
+        if (glideRatio >= 1) {
           glide = null;
         }
+      } else {
+        cursor.angle += (0 - cursor.angle) * Math.min(1, dt * 10);
       }
 
-      // Auto-fade when idle
-      if (!glide && ts - lastActionAt > 1100) {
-        cursor.targetAlpha = 0;
-      }
-      cursor.alpha += (cursor.targetAlpha - cursor.alpha) * Math.min(1, dt * 8);
-      cursor.spin += dt * 2.8;
+      cursor.textAge += dt;
+      cursor.pulsePhase += dt;
 
-      // Draw energy comet trail
+      // Decay comet trail
       for (let i = trail.length - 1; i >= 0; i--) {
-        const t = trail[i];
-        t.life -= dt * 2.8;
-        if (t.life <= 0) {
-          trail.splice(i, 1);
-          continue;
-        }
-        ctx.save();
-        ctx.globalAlpha = t.life * 0.55;
-        ctx.fillStyle = t.color || '#00ff88';
-        ctx.shadowColor = t.color || '#00ff88';
-        ctx.shadowBlur = 8;
-        ctx.beginPath();
-        ctx.arc(t.x, t.y, 1.8 + t.life * 3.4, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.restore();
+        trail[i].life -= dt * 3.4;
+        if (trail[i].life <= 0) trail.splice(i, 1);
       }
+      drawTrailPath();
 
-      // Draw click shockwave ripples
+      // NEVER fade out while taskActive is true!
+      if (!taskActive && !glide && !typingBubble && !keyCaps.length && ts - lastActionAt > idleHoldMs) {
+        cursor.targetAlpha = 0;
+      } else if (taskActive) {
+        cursor.targetAlpha = 1;
+      }
+      cursor.alpha += (cursor.targetAlpha - cursor.alpha) * Math.min(1, dt * 7.5);
+      cursor.spin += dt * (taskActive && !glide ? 2.2 : 3.0);
+
+      // Draw click shockwave ripples (no shadowBlur)
       for (let i = ripples.length - 1; i >= 0; i--) {
         const r = ripples[i];
         r.r += dt * 145;
-        r.alpha -= dt * 1.9;
+        r.alpha -= dt * 1.85;
         if (r.alpha <= 0) {
           ripples.splice(i, 1);
           continue;
@@ -253,8 +1170,6 @@
           ctx.globalAlpha = r.alpha;
           ctx.strokeStyle = r.color;
           ctx.lineWidth = 2.4;
-          ctx.shadowColor = r.color;
-          ctx.shadowBlur = 12;
           ctx.beginPath();
           ctx.arc(r.x, r.y, r.r, 0, Math.PI * 2);
           ctx.stroke();
@@ -262,7 +1177,7 @@
         }
       }
 
-      // Draw click spark particles
+      // Draw click spark particles (zero shadowBlur)
       for (let i = sparks.length - 1; i >= 0; i--) {
         const s = sparks[i];
         s.x += s.vx * dt;
@@ -286,7 +1201,7 @@
       // Draw scroll directional chevrons
       for (let i = chevrons.length - 1; i >= 0; i--) {
         const c = chevrons[i];
-        c.life -= dt * 1.6;
+        c.life -= dt * 1.35;
         if (c.life <= 0) {
           chevrons.splice(i, 1);
           continue;
@@ -297,17 +1212,15 @@
         const glyph = c.dir === 'up' ? '▲' : c.dir === 'left' ? '◄' : c.dir === 'right' ? '►' : '▼';
         ctx.save();
         ctx.globalAlpha = Math.min(1, c.life);
-        ctx.font = 'bold 14px ui-monospace, SFMono-Regular, Menlo, monospace';
+        ctx.font = 'bold 15px ui-monospace, SFMono-Regular, Menlo, monospace';
         ctx.fillStyle = '#00ff88';
-        ctx.shadowColor = '#00ff88';
-        ctx.shadowBlur = 10;
         ctx.fillText(glyph, c.x + ox - 6, c.y + oy + 5);
         ctx.restore();
       }
 
-      // Draw subtle screen scanline sweep after screenshot
+      // Draw screen vision scanline sweep
       if (scanAnim) {
-        scanAnim.progress += dt * 1.9;
+        scanAnim.progress += dt * 1.85;
         if (scanAnim.progress >= 1) {
           scanAnim = null;
         } else {
@@ -321,25 +1234,246 @@
         }
       }
 
-      drawJarvisPointer(cursor.x, cursor.y, cursor.alpha, cursor.spin, cursor.color, cursor.label);
+      drawGestureWindowBox(dt);
+      drawGestureDual(ts);
+      drawGestureSwipes(dt);
+      drawGestureSwitcher(dt);
+      drawGesturePulses(dt);
+      drawGestureHand(ts, dt);
+      drawGestureGuide(dt);
+      drawGestureRadar();
 
-      const busy = glide || trail.length || ripples.length || sparks.length || chevrons.length || scanAnim || cursor.alpha > 0.02 || cursor.targetAlpha > 0;
+      drawJarvisPointer(
+        cursor.x,
+        cursor.y,
+        cursor.alpha,
+        cursor.spin,
+        cursor.angle,
+        cursor.color,
+        cursor.label,
+        cursor.text,
+        cursor.textAge,
+      );
+      drawTypingBubble(dt);
+      drawKeyCaps(dt);
+
+      const handSettling =
+        gestureHand &&
+        (Math.abs(gestureHand.targetX - gestureHand.x) > 0.7 ||
+          Math.abs(gestureHand.targetY - gestureHand.y) > 0.7 ||
+          Math.abs(gestureHand.targetCharge - gestureHand.charge) > 0.01);
+      const boxSettling =
+        gestureWindowBox &&
+        gestureWindowBox.targetRect &&
+        (Math.abs(gestureWindowBox.targetRect.x - gestureWindowBox.rect.x) > 0.7 ||
+          Math.abs(gestureWindowBox.targetRect.y - gestureWindowBox.rect.y) > 0.7);
+
+      // Stop rAF completely when idle or converged (0% GPU burn even with static Hand Radar visible!)
+      const busy =
+        taskActive ||
+        glide ||
+        typingBubble ||
+        keyCaps.length ||
+        trail.length ||
+        ripples.length ||
+        sparks.length ||
+        chevrons.length ||
+        scanAnim ||
+        handSettling ||
+        boxSettling ||
+        gestureTrail.length ||
+        gestureDual ||
+        gestureSwitcher ||
+        gestureGuide ||
+        gestureSwipes.length ||
+        gesturePulses.length ||
+        cursor.alpha > 0.02 ||
+        cursor.targetAlpha > 0;
       if (busy) {
         rafId = requestAnimationFrame(tick);
       } else {
         rafId = null;
-        ctx.clearRect(0, 0, w, h);
+        if (!gestureRadar?.visible && !gestureHand && !gestureWindowBox) {
+          cursor.pillX = null;
+          cursor.pillY = null;
+          ctx.clearRect(0, 0, w, h);
+        }
+      }
+    }
+
+    function applyGestureHand(cmd) {
+      if (!cmd) {
+        gestureHand = null;
+        return;
+      }
+      const tx = cmd.x ?? w * 0.5;
+      const ty = cmd.y ?? h * 0.5;
+      const now = performance.now();
+      if (!gestureHand || now - gestureHand.seenAt > 350) {
+        gestureHand = {
+          x: tx,
+          y: ty,
+          targetX: tx,
+          targetY: ty,
+          state: cmd.state || 'track',
+          charge: Number(cmd.charge) || 0,
+          targetCharge: Number(cmd.charge) || 0,
+          color: cmd.color || '#00ff88',
+          label: cmd.label || 'AIR GESTURE',
+          text: cmd.text || '',
+          seenAt: now,
+        };
+      } else {
+        gestureHand.targetX = tx;
+        gestureHand.targetY = ty;
+        gestureHand.state = cmd.state || 'track';
+        gestureHand.targetCharge = Number(cmd.charge) || 0;
+        gestureHand.color = cmd.color || '#00ff88';
+        gestureHand.label = cmd.label || 'AIR GESTURE';
+        gestureHand.text = cmd.text || '';
+        gestureHand.seenAt = now;
+      }
+    }
+
+    function applyGestureWindowBox(cmd) {
+      if (!cmd || !cmd.rect) {
+        gestureWindowBox = null;
+        return;
+      }
+      const tr = {
+        x: Number(cmd.rect.x) || 0,
+        y: Number(cmd.rect.y) || 0,
+        width: Number(cmd.rect.width) || 0,
+        height: Number(cmd.rect.height) || 0,
+      };
+      if (!gestureWindowBox || !gestureWindowBox.rect) {
+        gestureWindowBox = {
+          rect: { ...tr },
+          targetRect: tr,
+          app: cmd.app || '',
+          snapZone: cmd.snapZone || null,
+          freezing: Boolean(cmd.freezing),
+        };
+      } else {
+        gestureWindowBox.targetRect = tr;
+        gestureWindowBox.app = cmd.app || gestureWindowBox.app;
+        gestureWindowBox.snapZone = cmd.snapZone || null;
+        gestureWindowBox.freezing = Boolean(cmd.freezing);
       }
     }
 
     if (window.jarvisOverlay?.onCommand) {
       window.jarvisOverlay.onCommand((cmd) => {
         if (!cmd || typeof cmd !== 'object') return;
-        if (cmd.type === 'glide') startGlide(cmd);
+        if (cmd.type === 'gesture_frame') {
+          applyGestureHand(cmd.hand);
+          if (cmd.windowBox !== undefined) applyGestureWindowBox(cmd.windowBox);
+          if (cmd.radar !== undefined) {
+            gestureRadar = cmd.radar?.visible
+              ? { visible: true, hands: Array.isArray(cmd.radar.hands) ? cmd.radar.hands : [], pose: cmd.radar.pose || 'idle' }
+              : null;
+          }
+          ensureLoop();
+        } else if (cmd.type === 'task_start') startTask(cmd);
+        else if (cmd.type === 'thinking') setThinking(cmd);
+        else if (cmd.type === 'task_end' || cmd.type === 'done') endTask(cmd);
+        else if (cmd.type === 'glide') startGlide(cmd);
         else if (cmd.type === 'click') triggerClick(cmd);
         else if (cmd.type === 'scroll') triggerScroll(cmd);
-        else if (cmd.type === 'scan') triggerScan();
-        else if (cmd.type === 'hide') {
+        else if (cmd.type === 'type') triggerType(cmd);
+        else if (cmd.type === 'key') triggerKey(cmd);
+        else if (cmd.type === 'status') triggerStatus(cmd);
+        else if (cmd.type === 'scan') triggerScan(cmd);
+        else if (cmd.type === 'gesture_hand') {
+          applyGestureHand(cmd);
+          ensureLoop();
+        } else if (cmd.type === 'gesture_hand_hide') {
+          gestureHand = null;
+          ensureLoop();
+        } else if (cmd.type === 'gesture_window_box') {
+          applyGestureWindowBox(cmd);
+          ensureLoop();
+        } else if (cmd.type === 'gesture_window_box_hide') {
+          gestureWindowBox = null;
+          ensureLoop();
+        } else if (cmd.type === 'gesture_click') {
+          gestureGuide = null;
+          const gx = Number(cmd.x) || w * 0.5;
+          const gy = Number(cmd.y) || h * 0.5;
+          const isDbl = Boolean(cmd.doubleClick);
+          const col = isDbl ? '#00ff88' : '#00e5ff';
+          ripples.push({ x: gx, y: gy, r: 4, maxR: 48, alpha: 0.96, color: col });
+          if (isDbl) {
+            ripples.push({ x: gx, y: gy, r: -10, maxR: 64, alpha: 0.9, color: '#00e5ff' });
+          }
+          for (let i = 0; i < (isDbl ? 10 : 6); i++) {
+            const a = (i / (isDbl ? 10 : 6)) * Math.PI * 2;
+            const spd = 45 + (i % 3) * 28;
+            sparks.push({ x: gx, y: gy, vx: Math.cos(a) * spd, vy: Math.sin(a) * spd, life: 0.9, color: col });
+          }
+          keyCaps.push({
+            shortcut: cmd.label || (isDbl ? 'DOUBLE CLICK ✓' : 'CLICK ✓'),
+            x: gx,
+            y: gy,
+            life: 1.15,
+            offsetY: 0,
+          });
+          ensureLoop();
+        } else if (cmd.type === 'gesture_swipe') {
+          gestureGuide = null;
+          gestureSwipes.push({ dir: cmd.dir || 'right', progress: 0, label: cmd.label || '' });
+          ensureLoop();
+        } else if (cmd.type === 'gesture_switcher') {
+          gestureGuide = null;
+          const prevSmooth = gestureSwitcher ? gestureSwitcher.smoothIndex : (cmd.activeIndex || 0);
+          gestureSwitcher = {
+            windows: Array.isArray(cmd.windows) ? cmd.windows : [],
+            activeIndex: Number(cmd.activeIndex) || 0,
+            smoothIndex: prevSmooth,
+            dir: cmd.dir || 'right',
+            rect: cmd.rect || null,
+            life: 2.5,
+          };
+          ensureLoop();
+        } else if (cmd.type === 'gesture_guide') {
+          const secs = Math.max(2, (Number(cmd.durationMs) || 5500) / 1000);
+          gestureGuide = {
+            life: secs,
+            maxLife: secs,
+            swipeMode: cmd.swipeMode || 'windows',
+            fistMode: cmd.fistMode || 'close',
+          };
+          ensureLoop();
+        } else if (cmd.type === 'gesture_dual') {
+          gestureDual = { h1: cmd.h1, h2: cmd.h2, delta: cmd.delta || 0, label: cmd.label || '', seenAt: performance.now() };
+          ensureLoop();
+        } else if (cmd.type === 'gesture_pulse') {
+          gesturePulses.push({
+            rect: cmd.rect || null,
+            label: cmd.label || 'AIR GESTURE',
+            text: cmd.text || '',
+            color: cmd.color || '#00ff88',
+            life: 1.5,
+          });
+          ensureLoop();
+        } else if (cmd.type === 'gesture_radar') {
+          gestureRadar = cmd.visible
+            ? { visible: true, hands: Array.isArray(cmd.hands) ? cmd.hands : [], pose: cmd.pose || 'idle' }
+            : null;
+          ensureLoop();
+        } else if (cmd.type === 'gesture_clear') {
+          gestureHand = null;
+          gestureTrail.length = 0;
+          gestureWindowBox = null;
+          gestureDual = null;
+          gestureSwitcher = null;
+          gestureGuide = null;
+          gestureRadar = null;
+          gestureSwipes.length = 0;
+          gesturePulses.length = 0;
+          ensureLoop();
+        } else if (cmd.type === 'hide') {
+          taskActive = false;
           glide = null;
           cursor.targetAlpha = 0;
           ensureLoop();

@@ -28,7 +28,9 @@
       "electron/**/*",
       "server/**/*",
       "src/**/*",
+      "assets/**/*",
       "index.html",
+      "!node_modules/@mediapipe/tasks-vision/wasm/mask_tracker_*",
       "!scripts/**/*",
       "!**/.*"
     ],
@@ -59,6 +61,7 @@
       "hardenedRuntime": false,
       "extendInfo": {
         "NSMicrophoneUsageDescription": "Jarvis uses your microphone for voice commands and offline double-clap wake.",
+        "NSCameraUsageDescription": "Jarvis uses your camera locally for offline hand-gesture screen and window control.",
         "NSScreenCaptureUsageDescription": "Jarvis uses Screen Recording to observe your screen during Computer Use.",
         "NSAppleEventsUsageDescription": "Jarvis uses Automation to control apps, windows, and keyboard shortcuts on your Mac.",
         "NSLocalNetworkUsageDescription": "Jarvis scans your local Wi-Fi network to discover and control Smart TVs."
@@ -86,6 +89,7 @@
   },
   "dependencies": {
     "@google/adk": "2.7.0",
+    "@mediapipe/tasks-vision": "^1.5.0",
     "msedge-tts": "^2.1.1",
     "zod": "^4.6.7"
   },
